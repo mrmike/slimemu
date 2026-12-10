@@ -1,0 +1,21 @@
+# GitLab CI template for running Android instrumentation tests with Slim Android Emulator
+# Requires a Linux runner with `/dev/kvm` exposed (no CAP_NET_ADMIN / root needed).
+
+android_instrumentation_test:
+  stage: test
+  tags:
+    - kvm
+  variables:
+    SLIM_EMU_IMAGE: "android-36"
+    SLIM_EMU_RAM_MB: "768"
+  before_script:
+    - slim-emu doctor
+    - slim-emu image pull "$SLIM_EMU_IMAGE"
+  script:
+    - >
+      slim-emu run
+      --ephemeral
+      --offline
+      --image "$SLIM_EMU_IMAGE"
+      --ram "$SLIM_EMU_RAM_MB"
+      --exec "./gradlew connectedDebugAndroidTest --no-daemon"

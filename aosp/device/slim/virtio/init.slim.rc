@@ -1,0 +1,28 @@
+# SlimEmu AOSP 16 — Guest Agent, UI Bridge, and Boot Setup Services
+
+on post-fs-data
+    start slim_boot_setup
+    start slim_agentd
+
+on property:sys.boot_completed=1
+    start slim_ui_bridge
+
+service slim_boot_setup /vendor/bin/slim-boot-setup.sh
+    class main
+    user root
+    group root
+    seclabel u:r:su:s0
+    oneshot
+
+service slim_agentd /vendor/bin/slim-agentd
+    class main
+    user root
+    group root inet system
+    seclabel u:r:su:s0
+
+service slim_ui_bridge /system_ext/bin/slim-ui-bridge
+    class late_start
+    user root
+    group root system graphics input
+    seclabel u:r:su:s0
+    disabled

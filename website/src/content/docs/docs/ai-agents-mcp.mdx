@@ -1,0 +1,87 @@
+---
+title: AI Agents & MCP
+description: Connect coding agents (Antigravity, Claude Code, Codex) to isolated Android emulators via SlimEmu's built-in 19-tool MCP server.
+---
+
+import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+`slim-emu mcp` exposes a standard **Model Context Protocol (MCP)** stdio server backed by `slim-emud`. Every agent process gets its own **PID-bound emulator lease** that is automatically reaped if the agent exits or crashes.
+
+## Quick Setup
+
+<Tabs>
+  <TabItem label="Antigravity (agy)">
+    Add to `~/.gemini/config/mcp_config.json` (global) or `plugins/<name>/mcp_config.json`:
+    ```json
+    {
+      "mcpServers": {
+        "slimemu": {
+          "command": "slim-emu",
+          "args": ["mcp", "--image", "android-36"]
+        }
+      }
+    }
+    ```
+  </TabItem>
+  <TabItem label="Claude Code">
+    ```bash
+    claude mcp add slimemu -- slim-emu mcp --image android-36
+    ```
+  </TabItem>
+  <TabItem label="Codex CLI">
+    Add to `~/.codex/config.toml`:
+    ```toml
+    [mcp_servers.slimemu]
+    command = "slim-emu"
+    args = ["mcp", "--image", "android-36"]
+    ```
+  </TabItem>
+</Tabs>
+
+<Aside type="tip">
+  Prewarm a golden snapshot first (`slim-emu snapshot prewarm --image android-36`) so `emulator_acquire` returns a ready device in ~3 seconds instead of cold booting.
+</Aside>
+
+## Parallel Multi-Agent Sessions
+
+Multiple AI agents can run against the same host simultaneously:
+
+- Each `slim-emu mcp` process leases its own VM with an isolated disk, dedicated ADB port (`emulator_info` returns the session-scoped `ANDROID_SERIAL`), isolated networking, and an independent guest agent socket.
+- `slim-emud` enforces host RAM and instance capacity limits (`--max-instances`, `--max-total-ram-mb`) and supports queued waiting (`wait_secs`).
+- If an agent exits without calling `emulator_release`, the daemon's PID/TTL reaper tears down the VM and archives its run logs automatically.
+
+## Complete 19-Tool MCP Catalog
+
+### Lifecycle & Checkpoints
+
+| Tool | Purpose |
+|---|---|
+| `emulator_acquire` | Lease an exclusive Android VM (`image`, `ram_mb`, `offline`, `ttl_secs`, `wait_secs`). |
+| `emulator_release` | Destroy this session's leased emulator and free capacity. |
+| `emulator_status` | Inspect health and metadata of the active lease. |
+| `emulator_info` | Return session-scoped `ANDROID_SERIAL` and lease metadata for running Gradle/ADB commands. |
+| `emulator_checkpoint` | Save a named mid-session VM checkpoint (memory + CoW disks). |
+| `emulator_rollback` | Roll back the VM to a previously saved checkpoint. |
+
+### App & Shell Operations
+
+| Tool | Purpose |
+|---|---|
+| `install_apk` | Stream-install a local host APK directly into the guest `pm` session over vsock. |
+| `launch_app` | Launch an installed Android app by `package` (and optional `activity`). |
+| `clear_app_data` | Clear stored app data and caches (`pm clear`). |
+| `shell` | Execute a shell command inside the guest over fast vsock RPC (no `adb` fork overhead). |
+| `logcat` | Fetch recent guest `logcat` lines with optional tag/text filter. |
+| `set_network` | Toggle guest Ethernet (`eth0`) networking online or offline mid-session (`online: true \| false`), immediately cutting app TCP/HTTP/DNS traffic and updating Android `ConnectivityManager`. |
+
+### UI, Vision & Input (`SlimUiBridge`)
+
+| Tool | Purpose |
+|---|---|
+| `screenshot` | Capture a fast (`<50ms`) `png`, `jpeg`, or `webp` screenshot via `SurfaceControl` with optional `max_dimension` downscale for vision tokens. |
+| `ui_tree` | Dump the live Accessibility & Jetpack Compose Semantics tree (`<30ms`), pruned to interactive/visible nodes by default. |
+| `tap` | Inject a touchscreen tap at pixel coordinates `(x, y)`. |
+| `type_text` | Type text into the currently focused guest input field. |
+| `swipe` | Inject a touchscreen swipe gesture from `(x1, y1)` to `(x2, y2)` with configurable `duration_ms`. |
+| `press_key` | Inject an Android `KeyEvent` keycode (e.g., `4`=BACK, `3`=HOME, `66`=ENTER). |
+| `wait_for_element` | Poll the guest UI tree inside the VM until an element matching `text`, `text_contains`, `resource_id`, `content_desc`, `test_tag`, or `class_name` appears. |

@@ -1,0 +1,5 @@
+service vendor.health-slim-noop /vendor/bin/hw/android.hardware.health-service.slim_noop
+    interface aidl android.hardware.health.IHealth/default
+    class hal
+    user system
+    group system

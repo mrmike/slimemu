@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Pre-commit hook: enforce Rust formatting (`cargo fmt --all -- --check`) before commits.
+# Enable once per clone via: git config core.hooksPath .githooks (or ./scripts/install-hooks.sh)
+set -euo pipefail
+
+if [[ "${SKIP_PRE_COMMIT_HOOK:-0}" == "1" ]]; then
+    exit 0
+fi
+
+# Only run rustfmt check when Rust source files are staged.
+if ! git diff --cached --name-only --diff-filter=ACMR | grep -qE '\.rs$'; then
+    exit 0
+fi
+
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "pre-commit: cargo not found on PATH; skipping rustfmt check" >&2
+    exit 0
+fi
+
+if ! cargo fmt --all -- --check; then
+    echo "" >&2
+    echo "ERROR: Rust formatting check failed." >&2
+    echo "Run 'cargo fmt --all', stage the changes, and commit again." >&2
+    exit 1
+fi

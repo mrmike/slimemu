@@ -1,0 +1,34 @@
+---
+title: Components & Internals
+description: SlimEmu's core building blocks — Rust workspace crates, hypervisor helpers, vsock channels, and the in-guest UI bridge.
+---
+
+SlimEmu is built from modular Rust crates paired with a minimal signed Swift helper on macOS and a stripped AOSP VirtIO guest image.
+
+## Building Blocks
+
+| Component | Responsibility |
+|---|---|
+| `crates/slim-proto` | Wire types for vsock `:7000` agent RPC, `:7001` stream frames, daemon Unix IPC, and `slim-emu-vz` JSON-RPC control messages. |
+| `crates/slim-storage` | Copy-on-write disk cloning (APFS `clonefile` / Linux `FICLONE` / `qcow2`), SHA-256 verified HTTP/`file://` registry puller, golden snapshot store, checkpoints, and per-run log archiver. |
+| `crates/slim-vmm` | Platform-neutral `VmmBackend` trait, Linux `crosvm` driver, macOS `slim-emu-vz` IPC driver, per-VM pure-Rust userspace NAT gateway, and TCP/Unix-to-vsock bridges. |
+| `crates/slim-agentd` | Lightweight Rust daemon running inside the Android guest serving `:7000` control RPC and `:7001` on-demand MJPEG streaming. |
+| `crates/slim-daemon` | `slim-emud` multi-session lease manager, RAM/instance capacity governor, golden snapshot lifecycle, network refresh, and PID/TTL orphan reaper. |
+| `crates/slim-mcp` | 19-tool MCP stdio server managing PID-bound leases for parallel AI coding agents. |
+| `crates/slim-cli` | User-facing `slim-emu` CLI and embedded localhost live viewer web UI. |
+| `macos/slim-emu-vz` | Signed Swift binary wrapping Apple `Virtualization.framework` (`VZVirtualMachine`, `VZVirtioSocketDevice`, `VZFileHandleNetworkDeviceAttachment`, save/restore). |
+| `aosp/` | Custom AOSP VirtIO device tree, no-op AIDL HAL stubs, `SlimLauncher`, platform-signed `SlimUiBridge`, and build/strip-audit/packaging scripts. |
+
+## Vsock Channels
+
+All control traffic bypasses guest networking entirely over VirtIO vsock:
+
+| Vsock Port | Service | Purpose |
+|---|---|---|
+| `:5555` | `adbd` | Bridged to a per-lease host `127.0.0.1:<ephemeral>` port for isolated `ANDROID_SERIAL`. |
+| `:7000` | `slim-agentd` | Length-prefixed JSON RPC for screenshots, UI tree, input injection, APK streaming, shell, and logcat. |
+| `:7001` | `slim-streamd` | On-demand MJPEG frame stream + pointer/key input channel for `slim-emu view`. |
+
+## Guest UI Bridge (`SlimUiBridge`)
+
+Inside AOSP, `SlimUiBridge` runs as a platform-signed process directly calling Android's `SurfaceControl`, `UiAutomation`, and `InputManager` APIs. Because `slim-agentd` talks to `SlimUiBridge` locally inside the guest over a persistent Unix socket, screenshots complete in `<50ms` and pruned Accessibility + Jetpack Compose Semantics trees return in `<30ms`—orders of magnitude faster than spawning `adb shell uiautomator dump`.

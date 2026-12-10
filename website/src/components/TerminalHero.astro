@@ -1,0 +1,467 @@
+---
+const scenarios = [
+  {
+    id: 'parallel',
+    label: '8× Parallel Snapshots',
+    status: 'slim-emud · 8/8 leases · Apple Silicon',
+    command: 'for i in {1..8}; do slim-emu acquire --image android-36 --ram 3072 --cpus 2 --json & done; wait',
+    lines: [
+      { kind: 'meta', text: '→ Restoring 8 isolated clones from golden snapshot f38c24dc...' },
+      { kind: 'row', text: '#1  lease-a20752c6  adb 127.0.0.1:49638  ready · unlocked · online  8.22s' },
+      { kind: 'row', text: '#2  lease-8e145700  adb 127.0.0.1:49636  ready · unlocked · online  8.47s' },
+      { kind: 'row', text: '#3  lease-ef066fda  adb 127.0.0.1:49641  ready · unlocked · online  7.64s' },
+      { kind: 'row', text: '#4  lease-dc3f7d4d  adb 127.0.0.1:49635  ready · unlocked · online  9.01s' },
+      { kind: 'row', text: '#5  lease-dc23a9e1  adb 127.0.0.1:49637  ready · unlocked · online  7.31s' },
+      { kind: 'row', text: '#6  lease-7ec83aa3  adb 127.0.0.1:49639  ready · unlocked · online  7.03s' },
+      { kind: 'row', text: '#7  lease-59b51e0d  adb 127.0.0.1:49640  ready · unlocked · online  7.63s' },
+      { kind: 'row', text: '#8  lease-09c6366e  adb 127.0.0.1:49642  ready · unlocked · online  8.21s' },
+      { kind: 'ok', text: '✓ 8/8 Android VMs ready in 8.31s wall time · fully isolated · 0 warnings' },
+    ],
+  },
+  {
+    id: 'mcp',
+    label: 'AI Agent MCP',
+    status: 'slim-emu mcp · 19 tools · vsock :7000',
+    command: 'slim-emu mcp --image android-36',
+    lines: [
+      { kind: 'meta', text: '→ MCP stdio server ready (PID-bound lease · auto-reaped on exit)' },
+      { kind: 'call', text: 'tool/call  emulator_acquire { "image": "android-36" }' },
+      { kind: 'row', text: '           ↳ lease-c96a1fc0 restored from snapshot in 3.04s (127.0.0.1:49251)' },
+      { kind: 'call', text: 'tool/call  install_apk { "apk_path": "./app/build/outputs/apk/debug/app.apk" }' },
+      { kind: 'row', text: '           ↳ streamed over vsock :7000 in 410ms (pm session committed)' },
+      { kind: 'call', text: 'tool/call  ui_tree { "interactive_only": true }' },
+      { kind: 'row', text: '           ↳ 14 Compose + Accessibility nodes returned in 24ms' },
+      { kind: 'call', text: 'tool/call  tap { "x": 360, "y": 842 }  →  screenshot { "format": "jpeg" }' },
+      { kind: 'row', text: '           ↳ 720×1280 frame captured via SurfaceControl in 38ms' },
+      { kind: 'ok', text: '✓ emulator_checkpoint("logged-in") saved — instant rollback ready' },
+    ],
+  },
+  {
+    id: 'ci',
+    label: 'Hermetic CI',
+    status: 'crosvm + /dev/kvm · rootless · offline',
+    command: 'slim-emu run --ephemeral --offline --image android-36 --ram 768 --exec "./gradlew connectedDebugAndroidTest"',
+    lines: [
+      { kind: 'meta', text: '→ Cloning fresh disk image (instant copy-on-write, 0 extra bytes)' },
+      { kind: 'row', text: '  runtime:  Linux KVM (rootless) · network: offline hermetic mode' },
+      { kind: 'row', text: '  adb:      isolated session bridge → ANDROID_SERIAL=127.0.0.1:41892' },
+      { kind: 'row', text: '  guest:    ready · animations disabled · lock screen dismissed' },
+      { kind: 'meta', text: '→ Running: ./gradlew connectedDebugAndroidTest' },
+      { kind: 'row', text: '  > Task :app:connectedDebugAndroidTest' },
+      { kind: 'row', text: '  Starting 42 tests on SlimEmu_API_36(AVD)' },
+      { kind: 'row', text: '  BUILD SUCCESSFUL in 14s' },
+      { kind: 'ok', text: '✓ Ephemeral VM destroyed · run logs archived · exit 0' },
+    ],
+  },
+  {
+    id: 'viewer',
+    label: 'Live Viewer & Rollback',
+    status: 'vsock :7001 · 0% idle CPU when closed',
+    command: 'slim-emu checkpoint save lease-a20752c6 after-login && slim-emu view lease-a20752c6',
+    lines: [
+      { kind: 'meta', text: '→ Saving VM memory & disk state to checkpoint "after-login"...' },
+      { kind: 'row', text: '  checkpoint saved in 620ms (instant copy-on-write, zero base duplication)' },
+      { kind: 'meta', text: '→ Opening on-demand interactive browser viewer' },
+      { kind: 'row', text: '  viewer:   http://127.0.0.1:51920  (24 FPS · tap / drag-swipe / long-press)' },
+      { kind: 'row', text: '  idle CPU: 0% when browser tab closes (capture stops automatically)' },
+      { kind: 'call', text: '$ slim-emu checkpoint rollback lease-a20752c6 after-login' },
+      { kind: 'ok', text: '✓ Rolled back lease-a20752c6 to "after-login" in 1.1s · clock synced · unlocked' },
+    ],
+  },
+];
+---
+
+<section class="terminal-shell" aria-label="Interactive SlimEmu CLI preview">
+  <div class="terminal-glow" aria-hidden="true"></div>
+  <div class="terminal-window">
+    <div class="terminal-chrome">
+      <div class="terminal-dots" aria-hidden="true">
+        <span class="dot dot-red"></span>
+        <span class="dot dot-yellow"></span>
+        <span class="dot dot-green"></span>
+      </div>
+
+      <div class="terminal-tabs" role="tablist" aria-label="Demo workflows">
+        {scenarios.map((s, idx) => (
+          <button
+            type="button"
+            role="tab"
+            class:list={['term-tab', { active: idx === 0 }]}
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            aria-controls={`panel-${s.id}`}
+            id={`tab-${s.id}`}
+            data-scenario={s.id}
+          >
+            {s.label}
+          </button>
+        ))}
+      </div>
+
+      <div class="terminal-actions">
+        <button type="button" class="term-action-btn" id="term-replay" title="Replay output">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+          </svg>
+          <span>Replay</span>
+        </button>
+        <button type="button" class="term-action-btn" id="term-copy" title="Copy command">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
+          <span id="term-copy-label">Copy</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="terminal-statusbar">
+      <span class="status-live"><span class="pulse-dot"></span><span id="term-status-text">{scenarios[0].status}</span></span>
+      <span class="status-hint">Click tabs to inspect workflows</span>
+    </div>
+
+    <div class="terminal-body">
+      {scenarios.map((s, idx) => (
+        <div
+          id={`panel-${s.id}`}
+          role="tabpanel"
+          aria-labelledby={`tab-${s.id}`}
+          class:list={['term-panel', { active: idx === 0 }]}
+          data-command={s.command}
+        >
+          <div class="term-cmd-line">
+            <span class="prompt-user">slim</span><span class="prompt-sep">:</span><span class="prompt-dir">~/app</span><span class="prompt-glyph">$</span>
+            <code class="term-cmd">{s.command}</code>
+          </div>
+          <div class="term-output">
+            {s.lines.map((line, lineIdx) => (
+              <div
+                class:list={['term-line', `line-${line.kind}`]}
+                style={`--line-delay: ${lineIdx * 55}ms`}
+              >
+                {line.text}
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+</section>
+
+<script>
+  const tabs = document.querySelectorAll<HTMLButtonElement>('.term-tab');
+  const panels = document.querySelectorAll<HTMLDivElement>('.term-panel');
+  const statusText = document.getElementById('term-status-text');
+  const copyBtn = document.getElementById('term-copy');
+  const copyLabel = document.getElementById('term-copy-label');
+  const replayBtn = document.getElementById('term-replay');
+
+  const statusByScenario: Record<string, string> = {
+    parallel: 'slim-emud · 8/8 leases · Apple Silicon',
+    mcp: 'slim-emu mcp · 19 tools · vsock :7000',
+    ci: 'crosvm + /dev/kvm · rootless · offline',
+    viewer: 'vsock :7001 · 0% idle CPU when closed',
+  };
+
+  let activeId = 'parallel';
+
+  function activateScenario(id: string, animate = true) {
+    activeId = id;
+    tabs.forEach((tab) => {
+      const isMatch = tab.dataset.scenario === id;
+      tab.classList.toggle('active', isMatch);
+      tab.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+    });
+
+    panels.forEach((panel) => {
+      const isMatch = panel.id === `panel-${id}`;
+      panel.classList.toggle('active', isMatch);
+      if (isMatch && animate) {
+        panel.classList.remove('replaying');
+        void panel.offsetWidth;
+        panel.classList.add('replaying');
+      }
+    });
+
+    if (statusText && statusByScenario[id]) {
+      statusText.textContent = statusByScenario[id];
+    }
+  }
+
+  tabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      if (tab.dataset.scenario) {
+        activateScenario(tab.dataset.scenario, true);
+      }
+    });
+  });
+
+  replayBtn?.addEventListener('click', () => {
+    activateScenario(activeId, true);
+  });
+
+  copyBtn?.addEventListener('click', async () => {
+    const activePanel = document.getElementById(`panel-${activeId}`);
+    const cmd = activePanel?.dataset.command ?? '';
+    if (!cmd) return;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      if (copyLabel) {
+        copyLabel.textContent = 'Copied!';
+        setTimeout(() => {
+          copyLabel.textContent = 'Copy';
+        }, 1600);
+      }
+    } catch {
+      // Clipboard API unavailable
+    }
+  });
+
+  // Trigger initial line reveal cleanly
+  activateScenario('parallel', true);
+</script>
+
+<style>
+  .terminal-shell {
+    position: relative;
+    width: 100%;
+    max-width: 1060px;
+    margin: 0 auto;
+  }
+
+  .terminal-glow {
+    position: absolute;
+    inset: -24px -18px;
+    background:
+      radial-gradient(60% 55% at 22% 15%, rgba(61, 220, 132, 0.16), transparent 70%),
+      radial-gradient(50% 55% at 82% 20%, rgba(56, 189, 248, 0.12), transparent 70%);
+    filter: blur(28px);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .terminal-window {
+    position: relative;
+    z-index: 1;
+    background: #0d1117;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 14px;
+    box-shadow:
+      0 24px 70px rgba(0, 0, 0, 0.65),
+      0 0 0 1px rgba(61, 220, 132, 0.08) inset;
+    overflow: hidden;
+  }
+
+  .terminal-chrome {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    background: #131822;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex-wrap: wrap;
+  }
+
+  .terminal-dots {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-shrink: 0;
+  }
+
+  .dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+  }
+
+  .dot-red { background: #ff5f56; }
+  .dot-yellow { background: #ffbd2e; }
+  .dot-green { background: #27c93f; }
+
+  .terminal-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .term-tab {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #8b949e;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  }
+
+  .term-tab:hover {
+    color: #e6edf3;
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .term-tab.active {
+    color: #3ddc84;
+    background: rgba(61, 220, 132, 0.11);
+    border-color: rgba(61, 220, 132, 0.28);
+  }
+
+  .terminal-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .term-action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.03);
+    color: #9ba5b4;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    padding: 4px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .term-action-btn:hover {
+    color: #f0f6fc;
+    border-color: rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .terminal-statusbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 16px;
+    background: #0f141d;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    font-family: var(--font-mono);
+    font-size: 0.73rem;
+    color: #7d8590;
+  }
+
+  .status-live {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: #a7b3c2;
+  }
+
+  .pulse-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #3ddc84;
+    box-shadow: 0 0 8px rgba(61, 220, 132, 0.8);
+  }
+
+  .status-hint {
+    color: #636c76;
+  }
+
+  .terminal-body {
+    padding: 18px 20px 22px;
+    min-height: 315px;
+    font-family: var(--font-mono);
+    font-size: 0.83rem;
+    line-height: 1.68;
+    overflow-x: auto;
+  }
+
+  .term-panel {
+    display: none;
+  }
+
+  .term-panel.active {
+    display: block;
+  }
+
+  .term-cmd-line {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px dashed rgba(255, 255, 255, 0.07);
+  }
+
+  .prompt-user { color: #3ddc84; font-weight: 600; }
+  .prompt-sep { color: #636c76; }
+  .prompt-dir { color: #38bdf8; }
+  .prompt-glyph { color: #8b949e; margin-right: 4px; }
+
+  .term-cmd {
+    color: #f0f6fc;
+    font-family: inherit;
+    word-break: break-word;
+  }
+
+  .term-output {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .term-line {
+    white-space: pre;
+  }
+
+  .term-panel.replaying .term-line {
+    opacity: 0;
+    transform: translateY(3px);
+    animation: lineReveal 0.22s ease forwards;
+    animation-delay: var(--line-delay, 0ms);
+  }
+
+  @keyframes lineReveal {
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .term-panel.replaying .term-line {
+      opacity: 1;
+      transform: none;
+      animation: none;
+    }
+  }
+
+  .line-meta { color: #8b949e; }
+  .line-row { color: #c9d1d9; }
+  .line-call { color: #79c0ff; }
+  .line-ok {
+    color: #3ddc84;
+    font-weight: 600;
+    margin-top: 6px;
+  }
+
+  @media (max-width: 720px) {
+    .terminal-body {
+      padding: 14px 14px 18px;
+      font-size: 0.74rem;
+      min-height: 290px;
+    }
+    .status-hint {
+      display: none;
+    }
+    .terminal-actions {
+      display: none;
+    }
+  }
+</style>

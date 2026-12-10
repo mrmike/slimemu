@@ -1,0 +1,149 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-15
+            cross: false
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            cross: false
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04
+            cross: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux ARM64 cross-linker
+        if: matrix.cross
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Build slim-emu and slim-emud (${{ matrix.target }})
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --release --target ${{ matrix.target }} -p slim-cli -p slim-daemon
+
+      - name: Build and sign macOS slim-emu-vz Swift helper
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          ./macos/slim-emu-vz/build.sh release
+          VZ_BIN="macos/slim-emu-vz/.build/release/slim-emu-vz"
+          if [ ! -f "$VZ_BIN" ]; then
+            VZ_BIN="$(cd macos/slim-emu-vz && swift build -c release --show-bin-path)/slim-emu-vz"
+          fi
+          codesign --verify --strict --verbose=2 "$VZ_BIN"
+
+      - name: Smoke-test native binaries
+        if: "!matrix.cross"
+        run: |
+          target/${{ matrix.target }}/release/slim-emu --version
+          target/${{ matrix.target }}/release/slim-emu doctor --json
+
+      - name: Package release tarball
+        shell: bash
+        env:
+          COPYFILE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          STAGE="dist/stage-${{ matrix.target }}"
+          OUT="dist/slim-emu-${{ matrix.target }}.tar.gz"
+          mkdir -p "$STAGE"
+
+          cp "target/${{ matrix.target }}/release/slim-emu" "$STAGE/slim-emu"
+          cp "target/${{ matrix.target }}/release/slim-emud" "$STAGE/slim-emud"
+          chmod 0755 "$STAGE/slim-emu" "$STAGE/slim-emud"
+          cp LICENSE NOTICE "$STAGE/"
+
+          FILES=(slim-emu slim-emud LICENSE NOTICE)
+          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
+            VZ_BIN="macos/slim-emu-vz/.build/release/slim-emu-vz"
+            if [ ! -f "$VZ_BIN" ]; then
+              VZ_BIN="$(cd macos/slim-emu-vz && swift build -c release --show-bin-path)/slim-emu-vz"
+            fi
+            cp "$VZ_BIN" "$STAGE/slim-emu-vz"
+            cp macos/slim-emu-vz/slim-emu-vz.entitlements "$STAGE/slim-emu-vz.entitlements"
+            chmod 0755 "$STAGE/slim-emu-vz"
+            FILES+=(slim-emu-vz slim-emu-vz.entitlements)
+          fi
+
+          tar -C "$STAGE" -czf "$OUT" "${FILES[@]}"
+          tar -tzf "$OUT"
+
+      - name: Upload tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/slim-emu-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Package SHA256SUMS & Publish Release
+    needs: [build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          LC_ALL=C sha256sum slim-emu-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Upload combined release bundle artifact (dry-run / audit)
+        uses: actions/upload-artifact@v4
+        with:
+          name: slim-emu-release-assets
+          path: release-assets/
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          EXTRA_FLAGS=()
+          if [[ "$TAG" == *-* ]]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" slim-emu-*.tar.gz SHA256SUMS --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" slim-emu-*.tar.gz SHA256SUMS \
+              --repo "${{ github.repository }}" \
+              --title "SlimEmu ${TAG}" \
+              --generate-notes \
+              "${EXTRA_FLAGS[@]}"
+          fi

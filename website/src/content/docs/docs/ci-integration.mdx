@@ -1,0 +1,100 @@
+---
+title: CI Integration
+description: Run hermetic, rootless Android instrumentation tests in GitHub Actions and GitLab CI with SlimEmu.
+---
+
+import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+SlimEmu is built for fast, deterministic CI pipelines. In `--ephemeral --offline` mode on Linux KVM:
+
+- **No root or `CAP_NET_ADMIN`** is required (`--offline` omits `virtio-net` altogether; ADB runs over vsock `:5555`).
+- **Instant CoW disk isolation** guarantees every job starts from a clean `userdata.img` and `metadata.img`.
+- **Automatic teardown & log archiving** ensures VMs never leak and `console.log` / `logcat.log` are preserved on failure.
+
+## Pipeline Templates
+
+<Tabs>
+  <TabItem label="GitHub Actions">
+    ```yaml
+    name: Android Instrumentation Tests (SlimEmu)
+
+    on:
+      pull_request:
+      push:
+        branches: [main]
+
+    jobs:
+      android-test:
+        name: Espresso / Compose Tests (Rootless KVM)
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v4
+
+          - name: Enable KVM group access
+            run: |
+              echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+              sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+          - name: Install SlimEmu
+            run: curl -fsSL https://slimemu.dev/install.sh | sh
+
+          - name: Pull SlimEmu image bundle (example: android-36)
+            run: slim-emu image pull android-36
+
+          - name: Run connectedAndroidTest in hermetic ephemeral VM
+            run: |
+              slim-emu run \
+                --ephemeral \
+                --offline \
+                --image android-36 \
+                --ram 768 \
+                --exec "./gradlew connectedDebugAndroidTest --no-daemon"
+    ```
+  </TabItem>
+  <TabItem label="GitLab CI">
+    ```yaml
+    android_instrumentation_test:
+      stage: test
+      tags:
+        - kvm
+      variables:
+        SLIM_EMU_IMAGE: "android-36"
+        SLIM_EMU_RAM_MB: "768"
+      before_script:
+        - slim-emu doctor
+        - slim-emu image pull "$SLIM_EMU_IMAGE"
+      script:
+        - >
+          slim-emu run
+          --ephemeral
+          --offline
+          --image "$SLIM_EMU_IMAGE"
+          --ram "$SLIM_EMU_RAM_MB"
+          --exec "./gradlew connectedDebugAndroidTest --no-daemon"
+    ```
+  </TabItem>
+</Tabs>
+
+## Caching Image Bundles
+
+Cache `~/.cache/slim-emu/images` (Linux) or `~/Library/Caches/slim-emu/images` (macOS) keyed on the image tag so runners don't re-download the image bundle (for example, ~844 MB for `android-36`) on every commit.
+
+You can also mirror bundles to an internal HTTP server or local filesystem path and set:
+
+```bash
+export SLIM_EMU_REGISTRY="https://artifacts.internal.example/slimemu"
+```
+
+## Inspecting Archived CI Logs
+
+Every run archives `console.log`, `logcat.log`, `vz-stderr.log` (macOS), and `run.json`. Upload the archive directory on failure:
+
+```bash
+slim-emu logs ls
+slim-emu logs show latest -f logcat -n 200
+slim-emu logs path latest
+```
+
+<Aside type="tip">
+  In `slim-emu run --exec ...`, `ANDROID_SERIAL` is automatically exported to the child process pointing at that VM's isolated loopback ADB port, so multiple CI jobs can run on the same runner host without ADB serial collisions.
+</Aside>

@@ -1,0 +1,42 @@
+SlimEmu
+Copyright 2026 SlimEmu Contributors
+
+This product includes software developed for SlimEmu (https://slimemu.dev),
+licensed under the Apache License, Version 2.0.
+
+========================================================================
+Third-Party & Distributed Guest Image Notices
+========================================================================
+
+Android Open Source Project (AOSP)
+------------------------------------------------------------------------
+SlimEmu device configurations (`aosp/`) and prebuilt Android VirtIO image
+bundles are built from the Android Open Source Project (AOSP), licensed
+primarily under the Apache License, Version 2.0 (and other permissive /
+copyleft open-source licenses as documented in each AOSP project).
+Android is a trademark of Google LLC. SlimEmu is an independent open-source
+project and is not affiliated with, endorsed by, or sponsored by Google LLC.
+
+Source repository: https://android.googlesource.com/
+Reference manifest tag: android-16.0.0_r4 (see `aosp/manifest/local_manifest.xml`)
+
+Linux Kernel (GPL-2.0-only)
+------------------------------------------------------------------------
+Prebuilt SlimEmu Android VirtIO image bundles distributed separately from
+this source repository include an unmodified AOSP Generic Kernel Image (GKI)
+/ Cuttlefish VirtIO Linux kernel binary (`Image`), licensed under the GNU
+General Public License, Version 2 (GPL-2.0-only).
+
+Corresponding kernel source code and build configuration are publicly
+available from the Android Common Kernel (ACK) project:
+  https://android.googlesource.com/kernel/common/
+  https://android.googlesource.com/kernel/manifest/
+
+Each distributed image bundle's `manifest.json` records the AOSP build
+version and SHA-256 digest of the included `Image` binary.
+
+crosvm (BSD-3-Clause)
+------------------------------------------------------------------------
+On Linux hosts, SlimEmu invokes `crosvm` (https://crosvm.dev) as an
+external hypervisor binary when installed on the host. `crosvm` is not
+statically linked into SlimEmu binaries.

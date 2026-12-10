@@ -1,0 +1,19 @@
+// Minimal blank Home Launcher replacing Launcher3 / Quickstep (Section 3.2).
+android_app {
+    name: "SlimLauncher",
+    srcs: ["src/**/*.java"],
+    manifest: "AndroidManifest.xml",
+    platform_apis: true,
+    privileged: true,
+    system_ext_specific: true,
+    certificate: "platform",
+    overrides: [
+        "Home",
+        "Launcher2",
+        "Launcher3",
+        "Launcher3QuickStep",
+    ],
+    optimize: {
+        enabled: false,
+    },
+}

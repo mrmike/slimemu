@@ -1,0 +1,4 @@
+#!/system/bin/sh
+# Launches SlimUiBridge persistently via app_process with shell/platform privileges.
+export CLASSPATH=/system_ext/framework/SlimUiBridge.jar
+exec /system/bin/app_process /system/bin dev.slimemu.uibridge.SlimUiBridgeMain "$@"

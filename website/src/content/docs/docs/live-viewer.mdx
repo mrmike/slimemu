@@ -1,0 +1,39 @@
+---
+title: On-Demand Live Viewer
+description: Watch and interact with any running SlimEmu lease in your browser with zero idle CPU overhead.
+---
+
+SlimEmu ships with a zero-dependency browser live viewer powered by the in-guest `slim-streamd` streamer on **vsock `:7001`**.
+
+## Opening the Viewer
+
+```bash
+slim-emu view <lease-id>
+```
+
+Optional flags:
+
+```bash
+slim-emu view <lease-id> --port 8080 --fps 30 --max-dimension 1080
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--port <PORT>` | `0` (auto) | Localhost HTTP port to bind |
+| `--fps <FPS>` | `24` | Target stream frame rate (`1`–`60`) |
+| `--max-dimension <PX>` | native | Optional downscale cap for lower bandwidth |
+| `--stream-socket <PATH>` | — | Connect directly to a `stream.sock` without `slim-emud` |
+
+## Interactive Controls
+
+Inside the browser tab you can interact directly with the Android device:
+
+- **Click / Tap**: dispatches a touchscreen tap at scaled device coordinates.
+- **Click + Drag**: dispatches a smooth touchscreen swipe gesture (`x1, y1 -> x2, y2`).
+- **Press & Hold**: dispatches a long-press gesture.
+- **Keyboard & Paste**: forwards printable characters, clipboard paste (`Cmd`/`Ctrl`+`V`), and navigation/editing keys (`Enter`, `Backspace`, `Delete`, `Tab`, `Escape`, arrow keys, `Home`/`End`, `PageUp`/`PageDown`) into Android; toggle capture via the header `Keyboard: ON/OFF` button.
+- **Navigation Buttons**: quick `Back`, `Home`, and `Recents` controls.
+
+## Zero Idle Overhead
+
+When you close the browser tab (or stop `slim-emu view`), the `:7001` vsock stream disconnects and `slim-streamd` immediately halts `SurfaceControl` frame capture—returning viewer CPU usage inside the guest to **0%**.

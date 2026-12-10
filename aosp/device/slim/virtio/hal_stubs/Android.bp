@@ -1,0 +1,59 @@
+// Slim Android Emulator — No-Op AIDL HAL Stub Services (Section 3.2)
+// Audio (null sink), Camera (empty provider), Sensors (static stub),
+// Vibrator (no-op), Health (static 100% AC battery).
+
+cc_defaults {
+    name: "slim_noop_hal_defaults",
+    vendor: true,
+    relative_install_path: "hw",
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+        "libutils",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}
+
+cc_binary {
+    name: "android.hardware.vibrator-service.slim_noop",
+    defaults: ["slim_noop_hal_defaults"],
+    srcs: ["vibrator_noop.cpp"],
+    shared_libs: ["android.hardware.vibrator-V2-ndk"],
+    init_rc: ["rc/vibrator_noop.rc"],
+}
+
+cc_binary {
+    name: "android.hardware.health-service.slim_noop",
+    defaults: ["slim_noop_hal_defaults"],
+    srcs: ["health_noop.cpp"],
+    shared_libs: ["android.hardware.health-V3-ndk"],
+    init_rc: ["rc/health_noop.rc"],
+}
+
+cc_binary {
+    name: "android.hardware.sensors-service.slim_noop",
+    defaults: ["slim_noop_hal_defaults"],
+    srcs: ["sensors_noop.cpp"],
+    shared_libs: ["android.hardware.sensors-V2-ndk"],
+    init_rc: ["rc/sensors_noop.rc"],
+}
+
+cc_binary {
+    name: "android.hardware.camera.provider-service.slim_noop",
+    defaults: ["slim_noop_hal_defaults"],
+    srcs: ["camera_noop.cpp"],
+    shared_libs: ["android.hardware.camera.provider-V3-ndk"],
+    init_rc: ["rc/camera_noop.rc"],
+}
+
+cc_binary {
+    name: "android.hardware.audio-service.slim_noop",
+    defaults: ["slim_noop_hal_defaults"],
+    srcs: ["audio_noop.cpp"],
+    shared_libs: ["android.hardware.audio.core-V2-ndk"],
+    init_rc: ["rc/audio_noop.rc"],
+}

@@ -1,0 +1,72 @@
+---
+title: Supported Images
+description: Official SlimEmu Android image bundles, architectures, sizes, and roadmap for upcoming Android versions.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+SlimEmu distributes minimal, pure-AOSP VirtIO image bundles as SHA-256 verified `.tar.zst` archives. Each bundle is versioned independently of the `slim-emu` CLI so new Android API levels can be added without changing your workflow.
+
+## Image Catalog
+
+| Tag | Android Version | API Level | Arch | Compressed Size | Status |
+|---|---|---|---|---|---|
+| `android-36` | Android 16 | 36 | `arm64` | ~844 MB | **Available** (`0.1.0-aosp16-r4`) |
+| `android-36` | Android 16 | 36 | `x86_64` | — | **Planned** (Linux x86_64 KVM) |
+| `android-37` | Android 17+ | 37+ | `arm64` / `x86_64` | — | **Planned** |
+
+<Aside type="note">
+  Bundle sizes vary by Android version and architecture. The ~844 MB figure above is for the current `android-36` (`arm64`) image.
+</Aside>
+
+## Pulling & Inspecting Images
+
+```bash
+# Pull from the default Cloudflare R2 CDN (https://images.slimemu.dev/latest) and prewarm
+slim-emu image pull android-36 --prewarm
+
+# Or pull from the GitHub Releases mirror instead
+slim-emu image pull android-36 --source github
+
+# Pin an exact archive SHA-256 digest in CI (verified before extraction)
+slim-emu image pull android-36 --sha256 <64-hex-digest>
+
+# Pull a specific architecture explicitly
+slim-emu image pull android-36 --arch arm64
+
+# List locally cached images
+slim-emu image ls
+
+# Verify SHA-256 checksums of a cached bundle
+slim-emu image inspect android-36 --verify
+
+# Remove a cached image
+slim-emu image rm android-36
+```
+
+### Integrity & Signature Verification
+
+When pulling an archive, `slim-emu` verifies integrity in three layers before swapping the bundle into your cache:
+1. **Ed25519 signature** (`<archive>.sha256.sig`) when a release public key is configured (`--public-key` / `SLIM_EMU_IMAGE_PUBLIC_KEY` or embedded release key).
+2. **Pre-extraction archive SHA-256** against `<archive>.sha256` and any explicit `--sha256` pin.
+3. **Post-extraction file checksums** against every entry in `manifest.json` (`Image`, `initramfs.img`, `super.img`, `userdata-blank.img`, `metadata-blank.img`).
+
+## What's Inside Each Image
+
+| Included | Stripped |
+|---|---|
+| Pure AOSP system & framework | Google Play Services / proprietary GMS |
+| `slim-agentd` (fast vsock RPC & on-demand viewer stream) | Consumer apps (Dialer, Messaging, Browser, Gallery, etc.) |
+| `SlimUiBridge` (native screenshots, Compose & Accessibility UI tree, input) | Telephony, Bluetooth, NFC, Camera, and Sensor daemons |
+| Minimal `SlimLauncher` & `adbd` over vsock | Heavy stock launcher & background sync services |
+
+## Private Mirrors & Custom Images
+
+Point `slim-emu image pull` at your own HTTP server or local directory mirror using `--registry` or `SLIM_EMU_REGISTRY`:
+
+```bash
+export SLIM_EMU_REGISTRY="https://artifacts.internal.example/slimemu"
+slim-emu image pull android-36
+```
+
+To build your own minimal AOSP image (including newer Android releases or custom system APKs), see [Building Custom AOSP Images](/docs/building-images/).

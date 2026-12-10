@@ -1,0 +1,87 @@
+---
+title: Getting Started
+description: Install SlimEmu, verify host virtualization, pull a minimal Android image, and boot your first snapshot-restored emulator.
+---
+
+import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+SlimEmu runs stripped **AOSP VirtIO** Android VMs natively on **macOS 14+ Apple Silicon** and **Linux KVM**.
+
+## Host Requirements
+
+| Platform | Requirements |
+|---|---|
+| **macOS** | Apple Silicon (`arm64`), macOS 14+, `adb` (Android SDK Platform-Tools) |
+| **Linux** | `x86_64` or `arm64` with `/dev/kvm`, `crosvm`, `adb` (no root required in `--offline` mode) |
+
+## 1. Install `slim-emu`
+
+<Tabs>
+  <TabItem label="Homebrew (macOS)">
+    ```bash
+    brew install mrmike/tap/slim-emu
+    ```
+  </TabItem>
+  <TabItem label="curl (Linux & macOS)">
+    ```bash
+    curl -fsSL https://slimemu.dev/install.sh | sh
+    ```
+  </TabItem>
+  <TabItem label="From Source">
+    ```bash
+    git clone https://github.com/mrmike/slimemu.git
+    cd slimemu
+    cargo build --release --workspace
+
+    # On macOS Apple Silicon, also build and sign the Virtualization.framework helper:
+    ./macos/slim-emu-vz/build.sh
+    ```
+  </TabItem>
+</Tabs>
+
+## 2. Check Host Readiness
+
+```bash
+slim-emu doctor
+```
+
+`slim-emu doctor` checks hypervisor readiness, fast copy-on-write disk support, and `adb`.
+
+## 3. Pull an Image & Prewarm a Golden Snapshot
+
+```bash
+# Start the local lease manager daemon (in a separate terminal or background service)
+slim-emu daemon start
+
+# Pull an image bundle (e.g. android-36, ~844 MB) and prewarm a local golden snapshot
+slim-emu image pull android-36 --prewarm
+```
+
+<Aside type="tip">
+  Prewarming runs once per host configuration (~45s). Every subsequent `slim-emu acquire` restores a fully booted, unlocked device in **~3s**—or **8 parallel VMs in ~8.3s** on Apple Silicon.
+</Aside>
+
+## 4. Acquire Your First Emulator Lease
+
+```bash
+# Acquire an isolated lease from slim-emud
+slim-emu acquire --image android-36 --ram 3072 --cpus 2 --json
+
+# Inspect active leases
+slim-emu list
+
+# Open the on-demand interactive browser viewer
+slim-emu view <lease-id>
+
+# Release and clean up the lease when done
+slim-emu release <lease-id>
+```
+
+## Ephemeral Single-Shot Mode (CI)
+
+If you only want to run a command against a fresh, hermetic VM and destroy it immediately afterward—without starting `slim-emud`:
+
+```bash
+slim-emu run --ephemeral --offline --image android-36 \
+  --exec "./gradlew connectedDebugAndroidTest"
+```

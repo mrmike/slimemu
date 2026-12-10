@@ -1,0 +1,30 @@
+[package]
+name = "slim-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Host lease manager daemon (`slim-emud`), golden snapshot engine, checkpoints, resource governor, and PID/TTL auto-reaper"
+
+[[bin]]
+name = "slim-emud"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+clap.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+slim-mcp.workspace = true
+slim-proto.workspace = true
+slim-storage.workspace = true
+slim-vmm.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+slim-vmm = { path = "../slim-vmm", features = ["mock"] }
+tempfile.workspace = true

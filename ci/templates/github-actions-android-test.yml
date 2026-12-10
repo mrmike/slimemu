@@ -1,0 +1,30 @@
+name: Android Instrumentation Tests (Slim Android Emulator)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  android-test:
+    name: Espresso / Compose Tests (Rootless KVM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM group access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Pull Slim Android 16 (API 36) bundle
+        run: slim-emu image pull android-36
+
+      - name: Run connectedAndroidTest in hermetic ephemeral VM
+        run: |
+          slim-emu run \
+            --ephemeral \
+            --offline \
+            --image android-36 \
+            --ram 768 \
+            --exec "./gradlew connectedDebugAndroidTest --no-daemon"

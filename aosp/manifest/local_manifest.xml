@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Optional local repo manifest for SlimEmu AOSP 16 (android-16.0.0_r4).
+
+  Note: Do NOT add <remove-project> entries for stock AOSP apps (e.g. Calendar,
+  Car/Settings, Contacts, Dialer). AOSP 16's global Soong parser evaluates
+  Android.bp files across cts/ and platform_testing/ that reference modules in
+  those repos (such as CalendarTests and com_android_car_settings_flags_lib).
+  Keeping the source repos synced does NOT include them in the built image:
+  aosp/device/slim/virtio/slim_virtio_base.mk controls what goes into super.img.
+
+  aosp/scripts/build.sh copies device/slim/virtio and packages/SlimUiBridge
+  directly into the AOSP tree as real directories (avoiding external symlinks
+  that Soong's glob walker skips and avoiding private-repo auth inside repo sync).
+-->
+<manifest>
+</manifest>

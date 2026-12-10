@@ -1,0 +1,90 @@
+---
+title: Snapshots, Checkpoints & Networking
+description: How SlimEmu delivers fast Copy-on-Write golden snapshots, mid-session checkpoints, and isolated per-VM networking across parallel leases.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Traditional Android emulators struggle when restoring multiple instances from the same snapshot: disk files lock exclusively and restored VMs collide on the same MAC and IP address. SlimEmu solves both at the storage and network layers.
+
+## Copy-on-Write Disks
+
+Every lease clones `userdata.img` and `metadata.img` instantly with zero upfront block duplication:
+
+- **macOS (APFS)**: `clonefile(2)`
+- **Linux (btrfs / XFS)**: `FICLONE` reflink ioctl
+- **Fallback**: `qcow2` backing overlay or full copy
+
+You can also clone raw disks manually with `slim-emu clone-disk <src> <dst>`.
+
+## Host-Local Golden Snapshots
+
+Because hypervisor memory state is host-OS and CPU-version specific, SlimEmu generates golden snapshots locally on your machine:
+
+```bash
+slim-emu snapshot prewarm --image android-36 --ram 3072 --cpus 2
+```
+
+During `prewarm`, `slim-emud`:
+1. Cold-boots a clean CoW clone with reserved prewarm IP `10.0.2.15`.
+2. Waits until `sys.boot_completed == 1` and `eth0` receives an IPv4 address.
+3. Disables window animations and verifies lock screen dismissal (`dumpsys window policy`) across consecutive checks.
+4. Settles briefly and saves `machine-state.vzsave` (or `crosvm` snapshot) alongside APFS/reflink-cloned `userdata.img` and `metadata.img`.
+
+Snapshots are keyed by image fingerprint, host OS/version, arch, RAM, display, offline flag, and network mode (`usernet-v1`), so stale snapshots invalidate cleanly.
+
+## Per-VM Isolated Networking (`UserNetGateway`)
+
+On macOS, `Virtualization.framework` requires restored VMs to match the snapshot's hardware MAC and attachment type. Sharing `VZNATNetworkDeviceAttachment` (`bridge100`) caused restored leases to collide on identical MAC/IPs.
+
+SlimEmu replaces shared `bridge100` NAT with a **per-VM pure-Rust userspace NAT gateway** attached via `VZFileHandleNetworkDeviceAttachment` over a connected Unix `SOCK_DGRAM` socket pair:
+
+- Each VM gets its own isolated L2/L3 network (`10.0.2.0/24`, gateway `10.0.2.2 -> 127.0.0.1`, DNS `10.0.2.3 -> /etc/resolv.conf`).
+- `slim-emud` assigns every active lease a **unique guest IPv4** from `10.0.2.16..=10.0.2.250` and rejects stale golden IP (`10.0.2.15`) requests with `DHCPNAK`.
+- On restore, `slim-emud` refreshes `eth0` with a unique locally-administered MAC (`02:53:4c:xx:xx:xx`) and unique IPv4, verifying gateway reachability before handing the lease to the caller.
+
+### Running 8 Parallel Restored Leases
+
+```bash
+for i in 1 2 3 4 5 6 7 8; do
+  slim-emu acquire --image android-36 --ram 3072 --cpus 2 --json &
+done; wait
+```
+
+Each lease receives its own isolated ADB port (`127.0.0.1:<ephemeral>`), isolated guest network, and full simultaneous internet + host (`10.0.2.2`) connectivity without colliding on the host bridge.
+
+### Mid-Session Network Toggle (Online / Offline)
+
+Because SlimEmu routes guest traffic over VirtIO Ethernet (`eth0`) rather than Wi-Fi or cellular radios, Android airplane mode or `svc wifi/data disable` will not disconnect apps. To test offline behavior mid-session without rebooting with `--offline`, use `slim-emu network` (or the `set_network` MCP tool):
+
+```bash
+# Disconnect guest eth0 (blocks app TCP/HTTP/DNS and updates ConnectivityManager)
+slim-emu network off [lease-id]
+
+# Inspect current eth0 connectivity state and IPv4 address
+slim-emu network status [lease-id] --json
+
+# Re-enable guest eth0 and restore DHCP connectivity
+slim-emu network on [lease-id]
+```
+
+Host control (`adb`, `slim-agentd`, MCP tools, and the live browser viewer) continues uninterrupted over `virtio-vsock` while the guest is offline. Note that VMs originally started with `--offline` omit the `virtio-net` device entirely and cannot be switched online mid-session.
+
+## Mid-Session Checkpoints
+
+Save and roll back VM memory + CoW disks at any point during a test or AI agent workflow:
+
+```bash
+# Save state right after signing in or seeding app state
+slim-emu checkpoint save <lease-id> after-login
+
+# List saved checkpoints on this lease
+slim-emu checkpoint list <lease-id>
+
+# Roll back after a destructive test or agent exploration branch
+slim-emu checkpoint rollback <lease-id> after-login
+```
+
+<Aside type="note">
+  After every snapshot restore or checkpoint rollback, `slim-emud` automatically synchronizes guest wall-clock time and re-verifies that the keyguard lock screen stays dismissed.
+</Aside>

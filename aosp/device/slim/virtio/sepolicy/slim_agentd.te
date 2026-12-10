@@ -1,0 +1,11 @@
+# SELinux domain for slim-agentd (/system_ext/bin/slim-agentd) listening on AF_VSOCK (:7000)
+# and bridging UI commands to SlimUiBridge over @slim_ui_bridge.
+type slim_agentd, domain;
+type slim_agentd_exec, exec_type, file_type, system_file_type;
+
+init_daemon_domain(slim_agentd)
+
+allow slim_agentd self:vsock_socket { create bind listen accept read write getattr setattr shutdown };
+allow slim_agentd self:unix_stream_socket { create connect read write shutdown };
+allow slim_agentd self:capability { sys_time };
+allow slim_agentd shell_exec:file rx_file_perms;

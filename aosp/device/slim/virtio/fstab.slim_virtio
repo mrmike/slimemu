@@ -1,0 +1,14 @@
+# Slim Android Emulator — Shared VirtIO Block Device Map (Section 3.1)
+# vda: Read-only super.img (EROFS — shared host page cache across concurrent VMs)
+# vdb: Read-write CoW-cloned userdata.img (ext4)
+# vdc: Read-write CoW-cloned metadata.img (16 MiB ext4)
+
+system      /system      erofs  ro  wait,logical,first_stage_mount
+system_ext  /system_ext  erofs  ro  wait,logical,first_stage_mount
+product     /product     erofs  ro  wait,logical,first_stage_mount
+vendor      /vendor      erofs  ro  wait,logical,first_stage_mount
+
+/dev/block/vdc  /metadata  ext4  noatime,nosuid,nodev,discard  wait,formattable,first_stage_mount
+/dev/block/vdb  /data      ext4  noatime,nosuid,nodev,discard,errors=panic  latemount,wait,check,formattable,fileencryption=::inlinecrypt_optimized
+
+/dev/block/zram0  none  swap  defaults  zramsize=268435456

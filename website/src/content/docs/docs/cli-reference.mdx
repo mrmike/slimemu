@@ -1,0 +1,337 @@
+---
+title: CLI Reference
+description: Complete guide to every slim-emu command, subcommand, flag, and environment variable.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Every SlimEmu workflow is driven through a single binary: **`slim-emu`**.
+
+## Command Overview
+
+| Command | Summary |
+|---|---|
+| [`doctor`](#slim-emu-doctor) | Check hypervisor, copy-on-write storage, and `adb` readiness |
+| [`run`](#slim-emu-run) | Boot a standalone ephemeral VM (ideal for CI) |
+| [`daemon`](#slim-emu-daemon) | Start, stop, or inspect the local `slim-emud` lease manager |
+| [`acquire`](#slim-emu-acquire) | Lease an exclusive emulator instance from `slim-emud` |
+| [`list`](#slim-emu-list) | List active emulator leases |
+| [`release`](#slim-emu-release) | Release and destroy an active lease |
+| [`snapshot`](#slim-emu-snapshot) | Prewarm host-local golden snapshots |
+| [`checkpoint`](#slim-emu-checkpoint) | Save, roll back, or list mid-session VM checkpoints |
+| [`network`](#slim-emu-network) | Toggle or inspect guest Ethernet (`eth0`) networking mid-session (`on`, `off`, `status`) |
+| [`image`](#slim-emu-image) | Pull, list, inspect, verify, or remove image bundles |
+| [`view`](#slim-emu-view) | Open the on-demand interactive browser live viewer |
+| [`mcp`](#slim-emu-mcp) | Run the 19-tool MCP stdio server for AI coding agents |
+| [`screenshot` / `ui-tree` / input](#direct-guest-control-commands) | Fast vsock guest actions (`screenshot`, `ui-tree`, `tap`, `type`, `swipe`, `press-key`, `shell`, `logcat`) |
+| [`logs`](#slim-emu-logs) | List, view, locate, and prune archived run logs |
+| [`clone-disk`](#slim-emu-clone-disk) | Clone a raw disk image using copy-on-write |
+
+## Global Options
+
+Accepted by every subcommand:
+
+| Flag | Env Var | Description |
+|---|---|---|
+| `-v`, `-vv` | `RUST_LOG` | Increase log verbosity (`-v` = `debug`, `-vv` = `trace`) |
+| `--daemon-socket <PATH>` | `SLIM_EMU_DAEMON_SOCKET` | Override the `slim-emud` Unix control socket path |
+| `-h`, `--help` | — | Print help for any command or subcommand |
+| `-V`, `--version` | — | Print `slim-emu` version |
+
+---
+
+## Diagnostics
+
+### `slim-emu doctor`
+
+Inspects host virtualization, copy-on-write disk support, and `adb` availability.
+
+```bash
+slim-emu doctor
+slim-emu doctor --json
+```
+
+| Flag | Description |
+|---|---|
+| `--json` | Emit machine-readable JSON diagnostics |
+
+---
+
+## Standalone & CI Execution
+
+### `slim-emu run`
+
+Boots an isolated Android VM directly (without requiring `slim-emud`), clones clean copy-on-write disks, bridges ADB over vsock to an isolated localhost port, and optionally executes a command before tearing the VM down.
+
+```bash
+slim-emu run \
+  --ephemeral \
+  --offline \
+  --image android-36 \
+  --ram 768 \
+  --exec "./gradlew connectedDebugAndroidTest --no-daemon"
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `-i, --image <TAG\|PATH>` | *(required)* | Cached image tag (e.g. `android-36`) or path to a local bundle directory |
+| `--ephemeral` | `false` | Destroy overlay disks automatically on exit |
+| `--exec <CMD>` | — | Run a shell command with `ANDROID_SERIAL` set to this VM, then tear down and propagate its exit code |
+| `--offline` | `false` | Omit `virtio-net` completely so the guest has zero network access (ADB, agent, and viewer still work over vsock) |
+| `--ram <MB>` | bundle manifest / `768` | Guest RAM in MiB |
+| `--cpus <N>` | `2` | Number of vCPUs |
+| `--display <WxH@DPI>` | `720x1280@320` | Virtual display geometry |
+| `--name <ID>` | random | Custom VM instance identifier |
+| `--adb-port <PORT>` | `0` (auto) | Host loopback port for ADB TCP-to-vsock bridge |
+| `--port-forward <HOST:GUEST>` | — | Forward host TCP port to guest TCP port (repeatable; ignored with `--offline`) |
+| `--backend <KIND>` | `auto` | Hypervisor backend (`auto`, `vz`, `crosvm`) |
+| `--cow <STRATEGY>` | `auto` | Disk cloning strategy (`auto`, `clonefile`, `reflink`, `qcow2`, `copy`) |
+| `--cmdline <ARG>` | — | Append extra kernel command-line argument (repeatable) |
+| `--boot-timeout <SECS>` | `60` | Max seconds to wait for guest ADB vsock port `:5555` |
+| `--verify` | `false` | Verify SHA-256 checksums in `manifest.json` before booting |
+| `--keep-disks` | `false` | Preserve ephemeral overlay disks and workspace on exit for debugging |
+| `--no-wait-adb` | `false` | Return immediately without waiting for vsock `:5555` |
+| `--no-adb-connect` | `false` | Skip running `adb connect 127.0.0.1:<port>` automatically |
+| `--no-balloon` | `false` | Disable `virtio-balloon` memory reclamation |
+| `--json` | `false` | Print a single machine-readable JSON status payload once ready |
+
+---
+
+## Daemon & Parallel Leases
+
+### `slim-emu daemon`
+
+Manages the local `slim-emud` lease manager daemon that orchestrates golden snapshots, parallel leases, checkpoints, capacity limits, and orphan reaping.
+
+```bash
+# Run in foreground (raises default 8-lease / 50%-RAM cap if needed)
+slim-emu daemon start --max-instances 16 --max-total-ram-mb 32768
+
+# Inspect active leases, RAM usage, and golden snapshots
+slim-emu daemon status [--json]
+
+# Gracefully stop all leases and shut down slim-emud
+slim-emu daemon stop
+```
+
+| Subcommand / Flag | Default | Description |
+|---|---|---|
+| `start --max-instances <N>` | `min(8, 50% RAM / default VM RAM)` | Maximum concurrent active leases |
+| `start --max-total-ram-mb <MB>` | 50% of host RAM | Total guest RAM budget across active leases |
+| `start --backend <KIND>` | `auto` | Hypervisor backend (`auto`, `vz`, `crosvm`) |
+| `status --json` | `false` | Output daemon capacity and metrics as JSON |
+| `stop` | — | Gracefully terminate `slim-emud` and its active leases |
+
+### `slim-emu acquire`
+
+Acquires an exclusive emulator lease from `slim-emud` (~3s when restoring from a prewarmed golden snapshot).
+
+```bash
+slim-emu acquire --image android-36 --ram 3072 --cpus 2 --json
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `-i, --image <TAG\|PATH>` | *(required)* | Cached image tag or local bundle directory |
+| `--ram <MB>` | manifest default | Guest RAM in MiB |
+| `--cpus <N>` | `2` | Number of vCPUs |
+| `--display <WxH@DPI>` | `720x1280@320` | Virtual display geometry |
+| `--offline` | `false` | Boot/restore without a virtual network device |
+| `--ttl <SECS>` | `900` (15m) | Idle lease TTL in seconds before automatic reaping |
+| `--wait <SECS>` | `0` | Wait up to `<SECS>` if host capacity is currently full |
+| `--no-snapshot` | `false` | Force a fresh cold boot instead of restoring from golden snapshot |
+| `--json` | `false` | Print lease metadata (`lease_id`, `adb_serial`, `agent_socket`, `stream_socket`, `restored_from_snapshot`) as JSON |
+
+### `slim-emu list`
+
+Lists all active leases managed by `slim-emud`.
+
+```bash
+slim-emu list
+slim-emu list --json
+```
+
+### `slim-emu release`
+
+Releases an active lease, tears down its VM, archives run logs, and frees host capacity.
+
+```bash
+slim-emu release <lease-id>
+```
+
+---
+
+## Snapshots & Checkpoints
+
+### `slim-emu snapshot`
+
+Prewarms a host-local golden snapshot for an image + hardware configuration so subsequent `acquire` calls restore in seconds.
+
+```bash
+slim-emu snapshot prewarm --image android-36 --ram 3072 --cpus 2
+slim-emu snapshot prewarm --image android-36 --offline
+```
+
+| Flag | Description |
+|---|---|
+| `-i, --image <TAG\|PATH>` | Image tag or local bundle directory |
+| `--ram <MB>` | Guest RAM in MiB to bake into the snapshot key |
+| `--cpus <N>` | vCPU count to bake into the snapshot key |
+| `--display <WxH@DPI>` | Display geometry to bake into the snapshot key |
+| `--offline` | Prewarm an offline snapshot (omits `virtio-net`) |
+
+### `slim-emu checkpoint`
+
+Saves and restores named mid-session checkpoints (VM memory + disks) on a running lease.
+
+```bash
+slim-emu checkpoint save <lease-id> after-login
+slim-emu checkpoint list <lease-id>
+slim-emu checkpoint rollback <lease-id> after-login
+```
+
+### `slim-emu network`
+
+Toggles or inspects guest Ethernet (`eth0`) connectivity on a running lease without restarting the VM. Taking networking `off` brings `eth0` down and flushes its addresses, immediately blocking app TCP/HTTP/DNS traffic and updating Android `ConnectivityManager` while keeping `adb`, `slim-agentd`, and the live viewer active over `virtio-vsock`.
+
+```bash
+# Auto-selects the sole active lease when <lease-id> is omitted
+slim-emu network off
+slim-emu network status --json
+slim-emu network on
+
+# Target an explicit lease or direct agent socket
+slim-emu network off <lease-id>
+slim-emu network on --agent-socket /path/to/agent.sock
+```
+
+| Subcommand | Flags | Description |
+|---|---|---|
+| `off [lease-id]` | `--agent-socket <PATH>`, `--json` | Bring `eth0` down and flush addresses (blocks app network traffic immediately) |
+| `on [lease-id]` | `--agent-socket <PATH>`, `--json` | Bring `eth0` up and wait for DHCP IPv4 + `ConnectivityManager` restoration (fails on VMs started with `--offline`) |
+| `status [lease-id]` | `--agent-socket <PATH>`, `--json` | Print current `online`/`offline` state and `eth0` IPv4 address |
+
+---
+
+## Images & Disks
+
+### `slim-emu image`
+
+Pulls, inspects, and manages local Android image bundles.
+
+```bash
+slim-emu image pull android-36 --prewarm
+slim-emu image pull android-36 --source github
+slim-emu image pull android-36 --sha256 <64-hex-digest>
+slim-emu image ls --json
+slim-emu image inspect android-36 --verify
+slim-emu image init-manifest ./my-custom-bundle --version 0.1.0 --api-level 36
+slim-emu image keygen --out ~/.config/slim-emu/release.key
+slim-emu image sign ./android-36-arm64.tar.zst --key ~/.config/slim-emu/release.key
+slim-emu image rm android-36
+```
+
+| Subcommand | Key Flags | Description |
+|---|---|---|
+| `pull <TAG>` | `--arch <arm64\|x86_64>`, `--source <r2\|github>`, `--registry <URL>`, `--sha256 <HEX>`, `--public-key <B64>`, `--insecure-skip-verify`, `--prewarm` | Download `.tar.zst` bundle (default: Cloudflare R2 at `images.slimemu.dev`, or `--source github` mirror), verify pre-extraction SHA-256 & Ed25519 signature + inner `manifest.json`, and optionally prewarm a golden snapshot |
+| `ls` | `--json` | List locally cached bundles |
+| `inspect <TAG\|PATH>` | `--verify`, `--json` | Inspect bundle metadata and optionally re-verify SHA-256 digests |
+| `init-manifest <DIR>` | `--version`, `--api-level`, `--arch` | Generate a `manifest.json` with SHA-256 digests for a directory of image files |
+| `keygen` | `--out <PATH>` | Generate an Ed25519 signing keypair (`0600` private key + base64 public key) |
+| `sign <ARCHIVE>` | `--key <PATH>` | Write `<archive>.sha256` and Ed25519 signature `<archive>.sha256.sig` |
+| `rm <TAG>` | — | Remove a cached image bundle |
+
+### `slim-emu clone-disk`
+
+Clones a raw disk image using the fastest copy-on-write method supported by the filesystem.
+
+```bash
+slim-emu clone-disk userdata.img userdata-copy.img --cow auto
+```
+
+---
+
+## Live Viewer & MCP
+
+### `slim-emu view`
+
+Starts a local HTTP server streaming an interactive live view of a running device over vsock `:7001`. Stops capturing automatically when the browser tab closes (0% idle CPU).
+
+```bash
+slim-emu view <lease-id>
+slim-emu view <lease-id> --port 8080 --fps 30 --max-dimension 1080
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `<lease-id>` | — | Active lease ID managed by `slim-emud` |
+| `--stream-socket <PATH>` | — | Connect directly to a `stream.sock` without `slim-emud` |
+| `--port <PORT>` | `0` (auto) | Localhost HTTP port |
+| `--fps <1..60>` | `24` | Target stream frame rate |
+| `--max-dimension <PX>` | native | Optional max width/height downscale |
+
+### `slim-emu mcp`
+
+Starts a per-session Model Context Protocol (MCP) stdio server exposing all 19 emulator tools. See [AI Agents & MCP](/docs/ai-agents-mcp/) for client configuration.
+
+```bash
+slim-emu mcp --image android-36
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--image <TAG\|PATH>` | `android-36` | Default image when `emulator_acquire` is called without an image argument |
+| `--offline` | `false` | Acquire offline VMs by default |
+| `--agent-socket <PATH>` | — (`SLIM_EMU_AGENT_SOCKET`) | Bypass `slim-emud` and talk directly to an existing `agent.sock` |
+| `--adb-serial <SERIAL>` | `127.0.0.1:5555` (`ANDROID_SERIAL`) | Serial returned by `emulator_info` in direct `--agent-socket` mode |
+| `--lease-id <ID>` | `direct-session` | Lease ID reported in direct `--agent-socket` mode |
+
+---
+
+## Direct Guest Control Commands
+
+These commands talk directly to `slim-agentd` over a lease's Unix `agent.sock` (vsock `:7000`)—avoiding `adb` fork overhead for fast scripting. Pass `--agent-socket <PATH>` or export `SLIM_EMU_AGENT_SOCKET`.
+
+| Command | Example | Description |
+|---|---|---|
+| `screenshot` | `slim-emu screenshot -o screen.png --format png --max-dimension 1080` | Capture `<50ms` screenshot (`png`, `jpeg`, `webp`; writes to stdout if `-o` omitted) |
+| `ui-tree` | `slim-emu ui-tree [--all]` | Dump `<30ms` Compose & Accessibility UI tree (interactive/visible nodes by default; `--all` includes all containers) |
+| `tap` | `slim-emu tap 360 842` | Inject a touchscreen tap at `(x, y)` |
+| `swipe` | `slim-emu swipe 360 1000 360 300 --duration-ms 250` | Inject a swipe gesture from `(x1, y1)` to `(x2, y2)` |
+| `type` | `slim-emu type "hello@example.com"` | Type text into the currently focused field |
+| `press-key` | `slim-emu press-key 4` | Inject an Android `KeyEvent` keycode (`3`=HOME, `4`=BACK, `66`=ENTER) |
+| `shell` | `slim-emu shell "getprop sys.boot_completed" --timeout-ms 5000` | Run a shell command inside the guest over vsock RPC |
+| `logcat` | `slim-emu logcat --lines 200 --filter "ActivityManager"` | Fetch recent guest `logcat` output |
+
+---
+
+## Archived Run Logs
+
+### `slim-emu logs`
+
+Every standalone run and released lease automatically archives `console.log`, `logcat.log`, `vz-stderr.log` (macOS), and `run.json`.
+
+```bash
+slim-emu logs ls [--json]
+slim-emu logs show latest -f summary
+slim-emu logs show <id> -f logcat -n 200
+slim-emu logs path latest
+slim-emu logs prune --keep 10
+```
+
+---
+
+## Environment Variables
+
+| Variable | Purpose |
+|---|---|
+| `SLIM_EMU_DAEMON_SOCKET` | Override default `slim-emud` Unix socket path |
+| `SLIM_EMU_REGISTRY` | Override default image registry base URL or local `file://` mirror |
+| `SLIM_EMU_AGENT_SOCKET` | Default `agent.sock` path for direct guest control commands and `mcp` |
+| `SLIM_EMU_VZ_BIN` | Explicit path to the signed macOS `slim-emu-vz` Swift helper binary |
+| `SLIM_EMU_VZ_NET` | Set to `nat` on macOS to force legacy `VZNATNetworkDeviceAttachment` instead of per-VM userspace NAT |
+| `RUST_LOG` | Fine-grained `tracing` log filter (e.g. `slim_daemon=debug,slim_vmm=info`) |
+
+<Aside type="tip">
+  Need machine-readable output in scripts or CI? Most inspection commands (`doctor`, `run`, `acquire`, `list`, `daemon status`, `image ls`, `image inspect`, `logs ls`) support `--json`.
+</Aside>

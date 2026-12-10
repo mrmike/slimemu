@@ -1,0 +1,6 @@
+/vendor/bin/hw/android\.hardware\.vibrator-service\.slim_noop         u:object_r:hal_vibrator_default_exec:s0
+/vendor/bin/hw/android\.hardware\.health-service\.slim_noop           u:object_r:hal_health_default_exec:s0
+/vendor/bin/hw/android\.hardware\.sensors-service\.slim_noop          u:object_r:hal_sensors_default_exec:s0
+/vendor/bin/hw/android\.hardware\.camera\.provider-service\.slim_noop u:object_r:hal_camera_default_exec:s0
+/vendor/bin/hw/android\.hardware\.audio-service\.slim_noop            u:object_r:hal_audio_default_exec:s0
+/system_ext/bin/slim-agentd                                           u:object_r:slim_agentd_exec:s0

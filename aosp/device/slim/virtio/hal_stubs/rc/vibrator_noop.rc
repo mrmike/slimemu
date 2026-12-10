@@ -1,0 +1,5 @@
+service vendor.vibrator-slim-noop /vendor/bin/hw/android.hardware.vibrator-service.slim_noop
+    interface aidl android.hardware.vibrator.IVibrator/default
+    class hal
+    user system
+    group system

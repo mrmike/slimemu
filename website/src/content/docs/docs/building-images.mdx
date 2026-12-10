@@ -1,0 +1,39 @@
+---
+title: Building Custom AOSP Images
+description: Build, strip-audit, and package minimal AOSP VirtIO image bundles on a Linux build host.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+SlimEmu images are built from pure **AOSP** using the custom VirtIO device tree in `aosp/device/slim/virtio/` and local repo manifest in `aosp/manifest/`. Today's reference target is **Android 16 (API 36)** (`android-36`), and the same pipeline can target newer AOSP releases (Android 17, 18, and beyond).
+
+## What Gets Stripped
+
+To keep bundles small (for example, **~844 MB compressed** for Android 16) and fast to boot and restore:
+
+- Removes Google Play Services / proprietary GMS APKs
+- Removes stock consumer apps (Browser, Dialer, Messaging, Calendar, Music, Gallery, etc.)
+- Replaces Telephony, Bluetooth, NFC, Camera, and Sensors with minimal no-op AIDL HAL stubs
+- Replaces the heavy system launcher with minimal `SlimLauncher`
+- Bakes in `slim-agentd` (cross-compiled Rust) and platform-signed `SlimUiBridge`
+
+## Build Pipeline (Linux Build Server)
+
+On a Linux build machine (recommended: 16+ cores, 64 GB RAM, 300+ GB NVMe SSD):
+
+```bash
+# Build arm64 (or x86_64 / all), run strip audit, package .tar.zst + manifest.json, and smoke-test
+AOSP_ROOT=/srv/aosp ./aosp/scripts/build.sh --arch arm64 --version 0.1.0 --smoke-test
+```
+
+Individual stages under `aosp/scripts/`:
+
+1. **`linux-bootstrap.sh`** — One-shot Ubuntu 24.04 `x86_64` environment & AOSP repo sync bootstrap.
+2. **`build.sh`** — Cross-compiles `slim-agentd`, builds AOSP `slim_virtio_arm64` / `slim_virtio_x86_64`, and runs downstream checks.
+3. **`strip-audit.sh`** — Fails the build if stripped bloat APKs or unwanted HALs sneak back into the product manifest.
+4. **`package-bundle.sh`** — Produces deterministic `android-36-<arch>.tar.zst` and SHA-256 `manifest.json`.
+5. **`smoke-test.sh`** — Boots the freshly packaged bundle under KVM and verifies `sys.boot_completed=1` + `slim-agentd` ping.
+
+<Aside type="note">
+  For macOS developers iterating locally without a full AOSP server, `scripts/repack-slim-image.sh` can also repack an existing Cuttlefish VirtIO image with `slim-agentd`, `SlimUiBridge`, and SlimEmu's boot setup script.
+</Aside>

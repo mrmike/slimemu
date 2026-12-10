@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Pre-push hook: verify formatting and Clippy lints match CI before pushing.
+# Enable once per clone via: git config core.hooksPath .githooks (or ./scripts/install-hooks.sh)
+set -euo pipefail
+
+if [[ "${SKIP_PRE_PUSH_HOOK:-0}" == "1" ]]; then
+    exit 0
+fi
+
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "pre-push: cargo not found on PATH; skipping Rust checks" >&2
+    exit 0
+fi
+
+echo "pre-push: checking Rust formatting..."
+if ! cargo fmt --all -- --check; then
+    echo "" >&2
+    echo "ERROR: Rust formatting check failed. Run 'cargo fmt --all' and amend/commit before pushing." >&2
+    exit 1
+fi
+
+echo "pre-push: running cargo clippy..."
+cargo clippy --workspace --all-targets -- -D warnings

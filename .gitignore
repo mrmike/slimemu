@@ -1,0 +1,32 @@
+# Rust build artifacts
+/target/
+
+# Swift / macOS build artifacts
+macos/slim-emu-vz/.build/
+macos/slim-emu-vz/.swiftpm/
+*.xcworkspace
+*.xcodeproj
+
+# Local emulator runtime state / images
+*.img
+*.qcow2
+*.snap
+*.sock
+*.log
+
+# OS / IDE metadata
+.DS_Store
+.idea/
+.vscode/
+
+# Website build artifacts
+website/node_modules/
+website/dist/
+website/.astro/
+
+# Local secrets & signing keys
+.env
+.env.*
+!.env.example
+*.key
+*.pem

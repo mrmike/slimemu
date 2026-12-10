@@ -1,0 +1,20 @@
+// Platform-signed persistent Android UI bridge for Slim Android Emulator (Section 6.2).
+// Runs via `app_process` and listens on abstract Unix socket `@slim_ui_bridge`, serving
+// sub-30ms Accessibility/Compose UI trees, sub-50ms screenshots, and direct InputManager events.
+
+java_library {
+    name: "SlimUiBridge",
+    installable: true,
+    platform_apis: true,
+    system_ext_specific: true,
+    srcs: ["src/**/*.java"],
+    dex_preopt: {
+        enabled: true,
+    },
+}
+
+sh_binary {
+    name: "slim-ui-bridge",
+    src: "bin/slim-ui-bridge",
+    system_ext_specific: true,
+}

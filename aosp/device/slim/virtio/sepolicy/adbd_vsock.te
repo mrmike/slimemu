@@ -1,0 +1,2 @@
+# Allow adbd to listen on AF_VSOCK (:5555) for host-guest ADB bridging.
+allow adbd self:vsock_socket { create bind listen accept read write getattr setattr shutdown };

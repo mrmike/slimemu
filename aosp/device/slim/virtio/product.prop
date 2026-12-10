@@ -1,0 +1,28 @@
+# Slim Android Emulator — Product Slimness & Memory Tuning (Section 3.3)
+
+# Zero animations & skip bootanimation for instant UI settling
+ro.boot.nobootanim=1
+debug.sf.nobootanimation=1
+persist.sys.window_animation_scale=0
+persist.sys.transition_animation_scale=0
+persist.sys.animator_duration_scale=0
+
+# Tuned Dalvik/ART heap budgets for 512 MB - 1 GB VMs while keeping full Compose/WebView APIs
+dalvik.vm.heapstartsize=8m
+dalvik.vm.heapgrowthlimit=128m
+dalvik.vm.heapsize=256m
+dalvik.vm.heaptargetutilization=0.75
+dalvik.vm.heapminfree=2m
+dalvik.vm.heapmaxfree=8m
+
+# Disable background dexopt / idle maintenance jobs & verbose tombstones on ephemeral test images
+pm.dexopt.bg-dexopt=skip
+ro.dalvik.vm.enable_uffd_gc=true
+tombstoned.max_tombstone_count=3
+
+# Default virtual display geometry (overridden at boot via androidboot.slim.*)
+ro.sf.lcd_density=320
+
+# Disable setup wizard & lockscreen for headless CI / AI agent readiness
+ro.setupwizard.mode=DISABLED
+ro.test_harness=1
