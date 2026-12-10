@@ -110,6 +110,8 @@ build_arch() {
         cd "$AOSP_ROOT"
         # Ensure OUT_DIR stays relative inside AOSP_ROOT (Soong rejects external absolute OUT_DIR).
         unset USE_CCACHE CCACHE_EXEC
+        # AOSP's build/envsetup.sh, lunch, and m reference optional unset variables (e.g. $TOP).
+        set +u
         # shellcheck disable=SC1091
         source build/envsetup.sh
         lunch "$lunch_target"
@@ -128,8 +130,9 @@ build_arch() {
     )
 
     local product_out="$AOSP_ROOT/out/target/product/virtio"
-    local installed_files="$product_out/installed-files.txt"
-    if [ -f "$installed_files" ]; then
+    local installed_files="$product_out/installed-files-all.txt"
+    cat "$product_out"/installed-files*.txt > "$installed_files" 2>/dev/null || true
+    if [ -s "$installed_files" ]; then
         echo "=== Running Strip Audit (${arch}) ==="
         "$SCRIPT_DIR/strip-audit.sh" --installed-files "$installed_files"
     fi
