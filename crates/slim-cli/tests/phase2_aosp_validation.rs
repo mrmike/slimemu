@@ -49,10 +49,35 @@ fn aosp_device_tree_contains_required_phase2_artifacts() {
     assert!(product_prop.contains("ro.boot.nobootanim=1"));
     assert!(product_prop.contains("dalvik.vm.heapsize=256m"));
     assert!(product_prop.contains("pm.dexopt.bg-dexopt=skip"));
+    assert!(
+        !product_prop
+            .lines()
+            .any(|l| l.trim_start().starts_with("ro.dalvik.vm.enable_uffd_gc=")),
+        "product.prop must not duplicate AOSP 16's built-in ro.dalvik.vm.enable_uffd_gc"
+    );
+    assert!(
+        !product_prop
+            .lines()
+            .any(|l| l.trim_start().starts_with("ro.sf.lcd_density=")),
+        "product.prop must not lock ro.sf.lcd_density so bootconfig --display DPI applies"
+    );
 
     let vendor_prop = fs::read_to_string(root.join("aosp/device/slim/virtio/vendor.prop")).unwrap();
     assert!(vendor_prop.contains("ro.adb.secure=0"));
     assert!(vendor_prop.contains("persist.adb.vsock_port=5555"));
+    for blocked in [
+        "ro.hardware.egl=",
+        "ro.hardware.vulkan=",
+        "ro.hardware.gralloc=",
+        "ro.hardware.hwcomposer=",
+    ] {
+        assert!(
+            !vendor_prop
+                .lines()
+                .any(|l| l.trim_start().starts_with(blocked)),
+            "vendor.prop must not hardcode {blocked} (blocks init_graphics.vendor.rc bootconfig)"
+        );
+    }
 }
 
 #[test]
@@ -83,6 +108,30 @@ fn strip_audit_passes_clean_manifest_and_rejects_bloat() {
         ok.status.success(),
         "strip-audit failed on clean list: {}",
         String::from_utf8_lossy(&ok.stderr)
+    );
+
+    let clean_apex_installed = tmp.path().join("installed-clean-apex.txt");
+    fs::write(
+        &clean_apex_installed,
+        "\
+12345 /system_ext/priv-app/SystemUI/SystemUI.apk
+23456 /system/apex/com.android.permission.capex
+34567 /product/app/webview/webview.apk
+45678 /system_ext/priv-app/SlimLauncher/SlimLauncher.apk
+56789 /system/priv-app/SettingsProvider/SettingsProvider.apk
+",
+    )
+    .unwrap();
+
+    let ok_apex = Command::new("bash")
+        .arg(&script)
+        .args(["--installed-files", clean_apex_installed.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        ok_apex.status.success(),
+        "strip-audit failed on AOSP 16 APEX list: {}",
+        String::from_utf8_lossy(&ok_apex.stderr)
     );
 
     let bloated_installed = tmp.path().join("installed-bloated.txt");

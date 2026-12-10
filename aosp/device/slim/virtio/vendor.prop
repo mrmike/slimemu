@@ -1,10 +1,10 @@
 # Slim Android Emulator — Vendor VirtIO & Software Graphics Properties (Section 3.1 & 3.3)
 
 # SwiftShader (ANGLE / Vulkan / GLES 3.0+) + 2D VirtIO-GPU
-ro.hardware.egl=swiftshader
-ro.hardware.vulkan=pastel
-ro.hardware.gralloc=minigbm
-ro.hardware.hwcomposer=ranchu
+# Note: ro.hardware.{egl,vulkan,gralloc,hwcomposer} are set dynamically at early-init by
+# Cuttlefish's init_graphics.vendor.rc from bootconfig (egl=angle, vulkan=pastel,
+# hwcomposer=drm_minigbm, gralloc=minigbm). Hardcoding them as read-only properties here
+# blocks init_graphics.vendor.rc and causes SurfaceFlinger to abort on boot.
 debug.hwui.renderer=skiagl
 debug.sf.use_phase_offsets_as_durations=1
 

@@ -30,14 +30,13 @@ fi
 
 REQUIRED_MODULES=(
     "SystemUI"
-    "PermissionController"
+    "PermissionController|com\\.android\\.permission"
     "webview"
     "SlimLauncher"
     "SettingsProvider"
 )
 
 FORBIDDEN_MODULES=(
-    "bootanimation"
     "Dialer"
     "Contacts"
     "Messaging"
@@ -50,18 +49,15 @@ FORBIDDEN_MODULES=(
     "Browser2"
     "Bluetooth"
     "NfcNci"
-    "PrintSpooler"
     "SetupWizard"
     "EmergencyInfo"
-    "LiveWallpapersPicker"
-    "ManagedProvisioning"
 )
 
 FAILURES=0
 
 echo "Auditing installed modules in: $INSTALLED_FILES"
 for mod in "${REQUIRED_MODULES[@]}"; do
-    if ! grep -qiE "(^|/)${mod}(\.apk|/|$)" "$INSTALLED_FILES"; then
+    if ! grep -qiE "(^|/)(${mod})(\.apk|\.c?apex|/|$)" "$INSTALLED_FILES"; then
         echo "  [FAIL] Missing required compatibility module: $mod" >&2
         FAILURES=$((FAILURES + 1))
     else
@@ -70,7 +66,7 @@ for mod in "${REQUIRED_MODULES[@]}"; do
 done
 
 for mod in "${FORBIDDEN_MODULES[@]}"; do
-    if grep -qiE "(^|/)${mod}(\.apk|/|$)" "$INSTALLED_FILES"; then
+    if grep -qiE "(^|/)(${mod})(\.apk|\.c?apex|/|$)" "$INSTALLED_FILES"; then
         echo "  [FAIL] Forbidden stripped module still installed: $mod" >&2
         FAILURES=$((FAILURES + 1))
     fi

@@ -16,12 +16,13 @@ dalvik.vm.heapminfree=2m
 dalvik.vm.heapmaxfree=8m
 
 # Disable background dexopt / idle maintenance jobs & verbose tombstones on ephemeral test images
+# Note: AOSP 16 gen_build_prop + post_process_props already sets ro.dalvik.vm.enable_uffd_gc
+# automatically for GKI 6.12; duplicating it here fails //build/soong:product-build.prop.
 pm.dexopt.bg-dexopt=skip
-ro.dalvik.vm.enable_uffd_gc=true
 tombstoned.max_tombstone_count=3
 
-# Default virtual display geometry (overridden at boot via androidboot.slim.*)
-ro.sf.lcd_density=320
+# Display density (ro.sf.lcd_density) is set dynamically from bootconfig (androidboot.lcd_density)
+# by init_graphics.vendor.rc so --display overrides work at runtime.
 
 # Disable setup wizard & lockscreen for headless CI / AI agent readiness
 ro.setupwizard.mode=DISABLED
