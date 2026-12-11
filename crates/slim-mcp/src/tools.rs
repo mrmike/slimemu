@@ -106,12 +106,27 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "logcat",
-            "Fetch recent guest logcat lines.",
+            "Fetch recent guest logcat lines, filter by buffer or since lease start, or clear buffers.",
             json!({
                 "type": "object",
                 "properties": {
                     "lines": { "type": "integer", "default": 200 },
-                    "filter": { "type": "string" }
+                    "filter": { "type": "string", "description": "Optional logcat filter spec (e.g. 'MyTag:V *:S')" },
+                    "buffer": {
+                        "type": "string",
+                        "enum": ["all", "main", "system", "crash", "events", "radio"],
+                        "description": "Optional logcat buffer to read (e.g. 'crash' for crash-only checks)"
+                    },
+                    "since_lease_start": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, return only logcat entries recorded at or after this emulator lease started"
+                    },
+                    "clear": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, clear guest logcat buffers (logcat -b all -c) and return immediately"
+                    }
                 }
             }),
         ),
@@ -132,12 +147,13 @@ pub fn tool_definitions() -> Vec<Value> {
         // UI & Vision tools
         tool(
             "screenshot",
-            "Capture a fast (<50ms) screenshot directly from guest SurfaceControl via SlimUiBridge. Returns the image along with image dimensions (width, height), native display dimensions (display_width, display_height), and scale factors (scale_x, scale_y).",
+            "Capture a fast (<50ms) screenshot directly from guest SurfaceControl via SlimUiBridge. Returns the image along with image dimensions (width, height), native display dimensions (display_width, display_height), and scale factors (scale_x, scale_y). Optionally writes the decoded image to a host file via save_path.",
             json!({
                 "type": "object",
                 "properties": {
                     "format": { "type": "string", "enum": ["png", "jpeg", "webp"], "default": "png" },
-                    "max_dimension": { "type": "integer", "description": "Optional max width/height downscale for vision tokens" }
+                    "max_dimension": { "type": "integer", "description": "Optional max width/height downscale for vision tokens" },
+                    "save_path": { "type": "string", "description": "Optional host file path to write the decoded screenshot image (parent directories are created automatically)" }
                 }
             }),
         ),

@@ -3,7 +3,7 @@ use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use slim_proto::{
@@ -364,23 +364,11 @@ impl LeaseManager {
             )
             .await;
 
-            // Post-restore clock sync over fresh vsock :7000 (brief retry while vsock resumes).
-            let client = AgentClient::new(AgentEndpoint::from_unix_socket(&agent_socket));
-            let mut synced = false;
-            for _ in 0..10 {
-                match tokio::time::timeout(Duration::from_secs(2), client.sync_clock_now()).await {
-                    Ok(Ok(_)) => {
-                        synced = true;
-                        break;
-                    }
-                    _ => tokio::time::sleep(Duration::from_millis(100)).await,
-                }
-            }
-            if !synced {
-                warn!(lease_id = %lease_id, "post-boot clock sync skipped (slim-agentd not yet running)");
-            }
-
             let _ = adb_connect(&adb_bridge.adb_serial()).await;
+
+            // Post-boot / post-restore clock sync over vsock :7000 + Android TIME_SET broadcast.
+            let client = AgentClient::new(AgentEndpoint::from_unix_socket(&agent_socket));
+            sync_guest_clock(&client, &adb_bridge.adb_serial(), &lease_id).await;
 
             if !restored_from_snapshot {
                 let remaining = self
@@ -408,6 +396,8 @@ impl LeaseManager {
                     2,
                 )
                 .await;
+                sync_guest_clock(&client, &adb_bridge.adb_serial(), &lease_id).await;
+                clear_guest_logcat(Some(&client), Some(&adb_bridge.adb_serial())).await;
             } else {
                 if !req.offline && self.backend.name() == "vz" {
                     if let Some(ip) = vm_cfg.guest_ip {
@@ -428,6 +418,7 @@ impl LeaseManager {
                     1,
                 )
                 .await;
+                clear_guest_logcat(Some(&client), Some(&adb_bridge.adb_serial())).await;
             }
         }
 
@@ -788,6 +779,9 @@ impl LeaseManager {
                 )
                 .await;
 
+                // Clear boot-time logcat/crash buffers so golden snapshots start clean.
+                clear_guest_logcat(agent_client.as_ref(), temp_serial.as_deref()).await;
+
                 if let Some(bridge) = temp_adb {
                     adb_disconnect(&bridge.adb_serial()).await;
                     bridge.shutdown().await;
@@ -939,7 +933,7 @@ impl LeaseManager {
 
             let client =
                 AgentClient::new(AgentEndpoint::from_unix_socket(&lease.info.agent_socket));
-            let _ = client.sync_clock_now().await;
+            sync_guest_clock(&client, &lease.info.adb_serial, lease_id).await;
             ensure_unlocked_after_restore(Some(&client), Some(&lease.info.adb_serial)).await;
         }
 
@@ -1170,6 +1164,72 @@ fn parse_eth0_ipv4(output: &str) -> Option<Ipv4Addr> {
 
 const GUEST_PREPARE_AWAKE_CMD: &str = "settings put global window_animation_scale 0 2>/dev/null; settings put global transition_animation_scale 0 2>/dev/null; settings put global animator_duration_scale 0 2>/dev/null; settings put system screen_off_timeout 1800000 2>/dev/null; svc power stayon true 2>/dev/null; locksettings set-disabled true 2>/dev/null || true";
 const GUEST_WAKE_UNLOCK_CMD: &str = "input keyevent 224 2>/dev/null; locksettings set-disabled true 2>/dev/null; wm dismiss-keyguard 2>/dev/null; input keyevent 82 2>/dev/null || true";
+const GUEST_CLEAR_LOGCAT_CMD: &str =
+    "logcat -b all -c 2>/dev/null || logcat -c 2>/dev/null || true";
+
+/// Build a guest shell command that sets UTC wall-clock time via toybox `date -u` and broadcasts
+/// `android.intent.action.TIME_SET` so SystemUI, AlarmManager, and apps immediately reflect the
+/// synced host time (instead of remaining stuck on the snapshot timestamp).
+fn build_guest_clock_sync_cmd(now: SystemTime) -> String {
+    let secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+
+    // Howard Hinnant's civil-from-days algorithm (UTC).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    let android_date = format!("{month:02}{day:02}{hour:02}{minute:02}{year:04}.{second:02}");
+    format!(
+        "date -u {android_date} >/dev/null 2>&1 || date -u @{secs} >/dev/null 2>&1 || true; \
+         am broadcast -a android.intent.action.TIME_SET >/dev/null 2>&1 || true"
+    )
+}
+
+/// Synchronize guest wall-clock time to the host UTC clock via `slim-agentd` (`clock_settime`),
+/// falling back to `date -u` and always broadcasting `android.intent.action.TIME_SET` so Android
+/// SystemUI, logcat timestamps, and TLS/token checks see the real time immediately after restore.
+async fn sync_guest_clock(client: &AgentClient, adb_serial: &str, label: &str) {
+    let mut rpc_synced = false;
+    for _ in 0..10 {
+        match tokio::time::timeout(Duration::from_secs(2), client.sync_clock_now()).await {
+            Ok(Ok(AgentResponse::Ok)) => {
+                rpc_synced = true;
+                break;
+            }
+            _ => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+    if !rpc_synced {
+        warn!(target = %label, "vsock SyncClock RPC did not complete; using shell clock sync fallback");
+    }
+
+    let cmd = build_guest_clock_sync_cmd(SystemTime::now());
+    let _ = exec_guest_shell(Some(client), Some(adb_serial), &cmd, Duration::from_secs(3)).await;
+}
+
+/// Clear all guest logcat buffers (`main`, `system`, `crash`, `events`, etc.) so fresh leases
+/// and prewarmed snapshots do not carry boot-time noise or system crash entries.
+async fn clear_guest_logcat(client: Option<&AgentClient>, adb_serial: Option<&str>) {
+    let _ = exec_guest_shell(
+        client,
+        adb_serial,
+        GUEST_CLEAR_LOGCAT_CMD,
+        Duration::from_secs(3),
+    )
+    .await;
+}
 
 /// Inspect `dumpsys window policy` output across Android 14-16 to detect an active keyguard.
 fn is_keyguard_showing(dumpsys_policy: &str) -> bool {
@@ -1819,5 +1879,17 @@ mod tests {
             .unwrap();
         assert!(l_offline_warm.restored_from_snapshot);
         mgr.release_all().await;
+    }
+
+    #[test]
+    fn build_guest_clock_sync_cmd_formats_utc_date_and_broadcast() {
+        // 2026-12-11 14:15:46 UTC = 1797000946
+        let ts = UNIX_EPOCH + Duration::from_secs(1_797_000_946);
+        let cmd = build_guest_clock_sync_cmd(ts);
+        assert!(
+            cmd.contains("date -u 121114552026.46") || cmd.contains("date -u @1797000946"),
+            "unexpected clock sync cmd: {cmd}"
+        );
+        assert!(cmd.contains("am broadcast -a android.intent.action.TIME_SET"));
     }
 }
