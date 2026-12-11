@@ -180,7 +180,7 @@ if full_aosp_mode:
         "androidboot.hardware = cutf_cvm",
         "androidboot.fstab_suffix = cf.f2fs.cts",
         "androidboot.slot_suffix = _a",
-        "androidboot.boot_devices = 40000000.pci",
+        "androidboot.boot_devices = pci0000:00" if arch == "x86_64" else "androidboot.boot_devices = 40000000.pci,10000.pci",
         "androidboot.verifiedbootstate = orange",
         "androidboot.vbmeta.device_state = unlocked",
         "androidboot.serialno = SLIMEMU0001",

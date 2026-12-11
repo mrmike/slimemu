@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-11
+
+### Added
+- **Homebrew tap & formula automation**: added `scripts/generate-homebrew-formula.sh` and an automated `update-homebrew` release job for `mrmike/homebrew-tap` (`brew install mrmike/tap/slim-emu`).
+
+### Fixed
+- **Linux `crosvm` launch (`--serial`)**: removed unsupported `earlycon=true` from `hardware=virtio-console` in `CrosvmBackend::build_run_args` (which caused `crosvm` to exit with `invalid value virtio-console: earlycon not supported for hardware`).
+- **Linux `crosvm` PCI boot devices**: included `pci0000:00` (Linux x86_64) and `10000.pci` (Linux ARM64) alongside `40000000.pci` in default `androidboot.boot_devices` and arch-specific `package-bundle.sh` bootconfig.
+
 ## [0.1.1] - 2026-12-11
 
 ### Added
