@@ -73,6 +73,9 @@ install -m 0755 "$TMP_DIR/slim-emu" "$INSTALL_DIR/slim-emu"
 if [ -f "$TMP_DIR/slim-emud" ]; then
   install -m 0755 "$TMP_DIR/slim-emud" "$INSTALL_DIR/slim-emud"
 fi
+if [ -f "$TMP_DIR/crosvm" ]; then
+  install -m 0755 "$TMP_DIR/crosvm" "$INSTALL_DIR/crosvm"
+fi
 if [ -f "$TMP_DIR/slim-emu-vz" ]; then
   install -m 0755 "$TMP_DIR/slim-emu-vz" "$INSTALL_DIR/slim-emu-vz"
   if [ "$OS" = "Darwin" ] && [ -f "$TMP_DIR/slim-emu-vz.entitlements" ] && command -v codesign >/dev/null 2>&1; then

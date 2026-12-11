@@ -38,5 +38,7 @@ version and SHA-256 digest of the included `Image` binary.
 crosvm (BSD-3-Clause)
 ------------------------------------------------------------------------
 On Linux hosts, SlimEmu invokes `crosvm` (https://crosvm.dev) as an
-external hypervisor binary when installed on the host. `crosvm` is not
-statically linked into SlimEmu binaries.
+external hypervisor binary. Prebuilt Linux release archives bundle an
+unmodified `crosvm` binary compiled from https://github.com/google/crosvm
+under the BSD-3-Clause license; `crosvm` is not statically linked into
+SlimEmu binaries.

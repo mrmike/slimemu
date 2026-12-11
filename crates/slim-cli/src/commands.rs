@@ -10,7 +10,7 @@ use slim_storage::{
     now_unix_secs, probe_cow_support, prune_run_logs, CowCapabilities, CowStrategy, ImageBundle,
     InstanceWorkspace, RunSummary, StoragePaths,
 };
-use slim_vmm::crosvm::find_in_path;
+use slim_vmm::crosvm::{find_in_path, resolve_crosvm_bin};
 use slim_vmm::{
     adb_connect, adb_disconnect, wait_for_vsock_port, AdbBridge, AgentClient, AgentEndpoint,
     BackendKind, CidAllocator, CrosvmBackend, DiskSpec, VmConfig, VmDisks, VmmBackend, VzBackend,
@@ -584,7 +584,7 @@ pub fn run_doctor(as_json: bool) -> Result<()> {
             .map(|b| b.to_string())
             .unwrap_or_else(|_| "unsupported".to_string()),
         kvm_available,
-        crosvm_path: find_in_path("crosvm").map(|p| p.display().to_string()),
+        crosvm_path: resolve_crosvm_bin().map(|p| p.display().to_string()),
         vz_helper_path,
         gvproxy_path: find_in_path("gvproxy").map(|p| p.display().to_string()),
         slirp_vhost_user_path: find_in_path("slirp-vhost-user").map(|p| p.display().to_string()),
