@@ -4,9 +4,11 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "linux", test))]
+use sha2::{Digest, Sha256};
 use slim_proto::{Arch, DisplaySpec};
 
-use crate::cow::{clone_disk, ClonedDisk, CowStrategy};
+use crate::cow::{clone_disk, materialize_standalone_disk, ClonedDisk, CowStrategy};
 use crate::error::StorageError;
 use crate::store::{cleanup_dir, SnapshotKey, StoragePaths};
 
@@ -96,12 +98,12 @@ impl GoldenSnapshotStore {
         }
 
         let userdata_dst = dir.join("userdata.img");
-        clone_disk(source_userdata, &userdata_dst, cow_strategy)?;
+        materialize_standalone_disk(source_userdata, &userdata_dst, cow_strategy)?;
 
         let metadata_img = match source_metadata {
             Some(src) => {
                 let dst = dir.join("metadata.img");
-                clone_disk(src, &dst, cow_strategy)?;
+                materialize_standalone_disk(src, &dst, cow_strategy)?;
                 Some(dst)
             }
             None => None,
@@ -201,12 +203,12 @@ impl CheckpointStore {
         })?;
 
         let userdata_dst = dir.join("userdata.img");
-        clone_disk(live_userdata, &userdata_dst, cow_strategy)?;
+        materialize_standalone_disk(live_userdata, &userdata_dst, cow_strategy)?;
 
         let metadata_img = match live_metadata {
             Some(src) => {
                 let dst = dir.join("metadata.img");
-                clone_disk(src, &dst, cow_strategy)?;
+                materialize_standalone_disk(src, &dst, cow_strategy)?;
                 Some(dst)
             }
             None => None,
@@ -253,8 +255,9 @@ impl CheckpointStore {
     }
 }
 
-/// Detect host OS kernel/version string so golden snapshots automatically invalidate across host
-/// macOS or Linux kernel updates (Section 5.1 & Technical Risk #1).
+/// Detect host OS kernel/version string (plus Linux CPU model fingerprint) so golden snapshots
+/// automatically invalidate across host OS/kernel updates or heterogeneous Linux CI CPU SKUs
+/// (Section 5.1 & Technical Risk #1).
 pub fn host_os_version() -> String {
     if cfg!(target_os = "macos") {
         if let Ok(out) = Command::new("sw_vers").arg("-productVersion").output() {
@@ -266,15 +269,73 @@ pub fn host_os_version() -> String {
             }
         }
     }
-    if let Ok(out) = Command::new("uname").arg("-r").output() {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                return s;
-            }
+    let kernel = Command::new("uname")
+        .arg("-r")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+
+    #[cfg(target_os = "linux")]
+    if let Ok(cpuinfo) = fs::read_to_string("/proc/cpuinfo") {
+        if let Some(cpu_sig) = parse_linux_cpu_signature(&cpuinfo) {
+            return format!("{kernel}|cpu={cpu_sig}");
         }
     }
-    "unknown".to_string()
+
+    kernel
+}
+
+/// Derive a short, deterministic CPU model fingerprint from Linux `/proc/cpuinfo` contents.
+///
+/// KVM snapshots serialize CPUID/MSR state, so restoring a `crosvm` snapshot across different CPU
+/// models (for example Intel Xeon vs. AMD EPYC runners running the same Ubuntu kernel) fails.
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_cpu_signature(cpuinfo: &str) -> Option<String> {
+    let mut vendor = None;
+    let mut model_name = None;
+    let mut implementer = None;
+    let mut part = None;
+
+    for line in cpuinfo.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key {
+            "vendor_id" if vendor.is_none() => vendor = Some(val),
+            "model name" if model_name.is_none() => model_name = Some(val),
+            "CPU implementer" if implementer.is_none() => implementer = Some(val),
+            "CPU part" if part.is_none() => part = Some(val),
+            _ => {}
+        }
+        if model_name.is_some() && vendor.is_some() {
+            break;
+        }
+        if implementer.is_some() && part.is_some() {
+            break;
+        }
+    }
+
+    let raw = if let Some(model) = model_name {
+        match vendor {
+            Some(v) => format!("{v}|{model}"),
+            None => model.to_string(),
+        }
+    } else if let (Some(imp), Some(p)) = (implementer, part) {
+        format!("arm|{imp}|{p}")
+    } else {
+        return None;
+    };
+
+    let digest = hex::encode(Sha256::digest(raw.as_bytes()));
+    Some(digest[..12].to_string())
 }
 
 pub fn now_unix_secs() -> u64 {
@@ -371,5 +432,21 @@ mod tests {
 
         store.invalidate(&key).unwrap();
         assert_eq!(store.count(), 0);
+    }
+
+    #[test]
+    fn parse_linux_cpu_signature_distinguishes_x86_and_arm_models() {
+        let amd = "processor\t: 0\nvendor_id\t: AuthenticAMD\nmodel name\t: AMD EPYC 7763 64-Core Processor\n";
+        let intel = "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz\n";
+        let arm = "processor\t: 0\nCPU implementer\t: 0x41\nCPU part\t: 0xd4f\n";
+
+        let amd_sig = parse_linux_cpu_signature(amd).unwrap();
+        let intel_sig = parse_linux_cpu_signature(intel).unwrap();
+        let arm_sig = parse_linux_cpu_signature(arm).unwrap();
+
+        assert_eq!(amd_sig.len(), 12);
+        assert_ne!(amd_sig, intel_sig);
+        assert_ne!(amd_sig, arm_sig);
+        assert_eq!(parse_linux_cpu_signature("processor\t: 0\n"), None);
     }
 }

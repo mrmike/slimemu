@@ -13,7 +13,10 @@ pub mod snapshot;
 pub mod store;
 
 pub use bundle::{generate_manifest, sha256_file, ChecksumReport, ImageBundle};
-pub use cow::{clone_disk, probe_cow_support, ClonedDisk, CowCapabilities, CowMethod, CowStrategy};
+pub use cow::{
+    clone_disk, is_qcow2_file, materialize_standalone_disk, probe_cow_support, ClonedDisk,
+    CowCapabilities, CowMethod, CowStrategy,
+};
 pub use error::StorageError;
 pub use logs::{
     archive_run_logs, find_run_log, list_run_logs, max_log_archives, prune_run_logs, ArchivedRun,

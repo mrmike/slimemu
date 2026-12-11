@@ -798,6 +798,7 @@ impl LeaseManager {
             }
 
             let staging_state = cfg.work_dir.join("golden_state");
+            self.backend.suspend(&handle).await?;
             self.backend.save_snapshot(&handle, &staging_state).await?;
 
             let meta = GoldenSnapshotMeta {
@@ -840,22 +841,30 @@ impl LeaseManager {
 
         let cp_dir = CheckpointStore::checkpoint_dir(&lease.work_dir, name);
         let vm_state_dir = cp_dir.join("vm_state");
-        self.backend
-            .save_snapshot(&lease.handle, &vm_state_dir)
-            .await?;
+        self.backend.suspend(&lease.handle).await?;
+        let save_result: Result<_> = async {
+            self.backend
+                .save_snapshot(&lease.handle, &vm_state_dir)
+                .await?;
 
-        let entry = CheckpointStore::save_disks(
-            &lease.work_dir,
-            name,
-            &lease.vm_config.disks.userdata_img.path,
-            lease
-                .vm_config
-                .disks
-                .metadata_img
-                .as_ref()
-                .map(|m| m.path.as_path()),
-            self.config.cow_strategy,
-        )?;
+            let entry = CheckpointStore::save_disks(
+                &lease.work_dir,
+                name,
+                &lease.vm_config.disks.userdata_img.path,
+                lease
+                    .vm_config
+                    .disks
+                    .metadata_img
+                    .as_ref()
+                    .map(|m| m.path.as_path()),
+                self.config.cow_strategy,
+            )?;
+            Ok(entry)
+        }
+        .await;
+        let resume_res = self.backend.resume(&lease.handle).await;
+        let entry = save_result?;
+        resume_res?;
 
         lease.info.checkpoints = CheckpointStore::list(&lease.work_dir);
         lease.last_touched = Instant::now();

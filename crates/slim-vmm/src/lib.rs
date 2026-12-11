@@ -55,6 +55,18 @@ pub trait VmmBackend: Send + Sync {
     /// Pause and save a VM snapshot (memory + device state) into `out_dir`.
     async fn save_snapshot(&self, handle: &VmHandle, out_dir: &Path) -> Result<(), VmmError>;
 
+    /// Suspend guest vCPUs and devices (e.g. to keep mutable disks quiescent during snapshot copy).
+    ///
+    /// Default implementation is a no-op for backends whose `save_snapshot` already pauses the VM.
+    async fn suspend(&self, _handle: &VmHandle) -> Result<(), VmmError> {
+        Ok(())
+    }
+
+    /// Resume guest vCPUs and devices after [`VmmBackend::suspend`].
+    async fn resume(&self, _handle: &VmHandle) -> Result<(), VmmError> {
+        Ok(())
+    }
+
     /// Restore a VM from a previously saved snapshot in `snap_dir`.
     async fn restore_snapshot(&self, cfg: VmConfig, snap_dir: &Path) -> Result<VmHandle, VmmError>;
 

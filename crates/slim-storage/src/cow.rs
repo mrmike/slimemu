@@ -165,6 +165,125 @@ pub fn clone_disk(
     }
 }
 
+/// Returns `true` if `path` starts with the QCOW2 magic header (`QFI\xfb`).
+pub fn is_qcow2_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic).is_ok() && magic == *b"QFI\xfb"
+}
+
+/// Persist `src` into a self-contained standalone raw disk image at `dst` with zero backing-file
+/// dependencies.
+///
+/// Unlike [`clone_disk`], this never produces a `qcow2` overlay pointing at `src`, making it safe
+/// for golden snapshots and checkpoints whose source workspace may be deleted or overwritten, and
+/// portable across CI caches.
+pub fn materialize_standalone_disk(
+    src: &Path,
+    dst: &Path,
+    strategy: CowStrategy,
+) -> Result<ClonedDisk, StorageError> {
+    if !src.exists() {
+        return Err(StorageError::Io {
+            path: src.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "source disk image does not exist",
+            ),
+        });
+    }
+
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|source| StorageError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+
+    if dst.exists() {
+        fs::remove_file(dst).map_err(|source| StorageError::Io {
+            path: dst.to_path_buf(),
+            source,
+        })?;
+    }
+
+    if is_qcow2_file(src) {
+        convert_qcow2_to_raw(src, dst)?;
+        return Ok(ClonedDisk {
+            path: dst.to_path_buf(),
+            format: DiskFormat::Raw,
+            method: CowMethod::FullCopy,
+        });
+    }
+
+    match strategy {
+        CowStrategy::ApfsClonefile | CowStrategy::LinuxReflink | CowStrategy::FullCopy => {
+            clone_disk(src, dst, strategy)
+        }
+        CowStrategy::Qcow2Overlay => clone_disk(src, dst, CowStrategy::FullCopy),
+        CowStrategy::Auto => materialize_raw_auto(src, dst),
+    }
+}
+
+fn materialize_raw_auto(src: &Path, dst: &Path) -> Result<ClonedDisk, StorageError> {
+    #[cfg(target_os = "macos")]
+    {
+        match try_apfs_clonefile(src, dst) {
+            Ok(()) => {
+                debug!(
+                    src = %src.display(),
+                    dst = %dst.display(),
+                    "materialized standalone disk via APFS clonefile"
+                );
+                return Ok(ClonedDisk {
+                    path: dst.to_path_buf(),
+                    format: DiskFormat::Raw,
+                    method: CowMethod::ApfsClonefile,
+                });
+            }
+            Err(err) => {
+                warn!(error = %err, "APFS clonefile unavailable, falling back to full copy");
+                let _ = fs::remove_file(dst);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        match try_linux_reflink(src, dst) {
+            Ok(()) => {
+                debug!(
+                    src = %src.display(),
+                    dst = %dst.display(),
+                    "materialized standalone disk via Linux FICLONE reflink"
+                );
+                return Ok(ClonedDisk {
+                    path: dst.to_path_buf(),
+                    format: DiskFormat::Raw,
+                    method: CowMethod::LinuxReflink,
+                });
+            }
+            Err(err) => {
+                debug!(
+                    error = %err,
+                    "Linux FICLONE reflink unsupported; materializing standalone raw copy"
+                );
+                let _ = fs::remove_file(dst);
+            }
+        }
+    }
+
+    full_copy(src, dst)?;
+    Ok(ClonedDisk {
+        path: dst.to_path_buf(),
+        format: DiskFormat::Raw,
+        method: CowMethod::FullCopy,
+    })
+}
+
 fn clone_auto(src: &Path, dst: &Path) -> Result<ClonedDisk, StorageError> {
     #[cfg(target_os = "macos")]
     {
@@ -376,13 +495,18 @@ fn create_qcow2_overlay(src: &Path, dst: &Path) -> Result<(), StorageError> {
         path: src.to_path_buf(),
         source,
     })?;
+    let backing_fmt = if is_qcow2_file(&abs_src) {
+        "qcow2"
+    } else {
+        "raw"
+    };
 
     let output = Command::new("qemu-img")
         .arg("create")
         .arg("-f")
         .arg("qcow2")
         .arg("-F")
-        .arg("raw")
+        .arg(backing_fmt)
         .arg("-b")
         .arg(&abs_src)
         .arg(dst)
@@ -399,6 +523,33 @@ fn create_qcow2_overlay(src: &Path, dst: &Path) -> Result<(), StorageError> {
         let _ = fs::remove_file(dst);
         Err(StorageError::CowFailed {
             method: "qcow2",
+            message: stderr.trim().to_string(),
+        })
+    }
+}
+
+fn convert_qcow2_to_raw(src: &Path, dst: &Path) -> Result<(), StorageError> {
+    let output = Command::new("qemu-img")
+        .arg("convert")
+        .arg("-f")
+        .arg("qcow2")
+        .arg("-O")
+        .arg("raw")
+        .arg(src)
+        .arg(dst)
+        .output()
+        .map_err(|e| StorageError::CowFailed {
+            method: "qcow2-convert",
+            message: format!("failed to execute qemu-img convert: {e}"),
+        })?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let _ = fs::remove_file(dst);
+        Err(StorageError::CowFailed {
+            method: "qcow2-convert",
             message: stderr.trim().to_string(),
         })
     }
@@ -440,6 +591,36 @@ mod tests {
         if res_auto.format == DiskFormat::Raw {
             assert_eq!(fs::read(&dst_auto).unwrap(), payload);
         }
+    }
+
+    #[test]
+    fn is_qcow2_file_detects_magic_header() {
+        let dir = tempdir().unwrap();
+        let qcow2 = dir.path().join("disk.qcow2");
+        let raw = dir.path().join("disk.raw");
+        fs::write(&qcow2, b"QFI\xfb\x00\x00\x00\x03").unwrap();
+        fs::write(&raw, b"raw-ext4-image").unwrap();
+
+        assert!(is_qcow2_file(&qcow2));
+        assert!(!is_qcow2_file(&raw));
+        assert!(!is_qcow2_file(&dir.path().join("missing.img")));
+    }
+
+    #[test]
+    fn materialize_standalone_disk_produces_independent_raw_copy() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("ephemeral-userdata.img");
+        let payload = b"snapshot-userdata-contents";
+        fs::write(&src, payload).unwrap();
+
+        let dst = dir.path().join("golden-userdata.img");
+        let res = materialize_standalone_disk(&src, &dst, CowStrategy::Qcow2Overlay).unwrap();
+        assert_eq!(res.format, DiskFormat::Raw);
+        assert!(!is_qcow2_file(&dst));
+
+        // Deleting the temporary source must not corrupt the committed snapshot disk.
+        fs::remove_file(&src).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), payload);
     }
 
     #[test]
