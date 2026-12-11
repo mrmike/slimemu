@@ -68,8 +68,9 @@ jobs:
 
       - name: Verify crosvm binary
         run: |
-          crosvm-dist/crosvm --version
+          crosvm-dist/crosvm version
           ls -lh crosvm-dist/crosvm
+          ldd crosvm-dist/crosvm || true
 
       - name: Upload crosvm artifact
         uses: actions/upload-artifact@v4
@@ -141,7 +142,7 @@ jobs:
           target/${{ matrix.target }}/release/slim-emu doctor --json
           if [ -f crosvm-dist/crosvm ]; then
             chmod 0755 crosvm-dist/crosvm
-            crosvm-dist/crosvm --version
+            crosvm-dist/crosvm version
           fi
 
       - name: Package release tarball
