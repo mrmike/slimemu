@@ -59,7 +59,7 @@ export default defineConfig({
           attrs: {
             property: 'og:description',
             content:
-              'Restore 8 isolated Android emulators in ~8 seconds. Built-in 19-tool MCP server, fast snapshots, mid-session checkpoints, and rootless Linux CI.',
+              'Restore 8 isolated Android emulators in ~8 seconds. Built-in MCP server, fast snapshots, mid-session checkpoints, and rootless Linux CI.',
           },
         },
         {

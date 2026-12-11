@@ -14,7 +14,7 @@ SlimEmu is built from modular Rust crates paired with a minimal signed Swift hel
 | `crates/slim-vmm` | Platform-neutral `VmmBackend` trait, Linux `crosvm` driver, macOS `slim-emu-vz` IPC driver, per-VM pure-Rust userspace NAT gateway, and TCP/Unix-to-vsock bridges. |
 | `crates/slim-agentd` | Lightweight Rust daemon running inside the Android guest serving `:7000` control RPC and `:7001` on-demand MJPEG streaming. |
 | `crates/slim-daemon` | `slim-emud` multi-session lease manager, RAM/instance capacity governor, golden snapshot lifecycle, network refresh, and PID/TTL orphan reaper. |
-| `crates/slim-mcp` | 19-tool MCP stdio server managing PID-bound leases for parallel AI coding agents. |
+| `crates/slim-mcp` | MCP stdio server managing PID-bound leases for parallel AI coding agents. |
 | `crates/slim-cli` | User-facing `slim-emu` CLI and embedded localhost live viewer web UI. |
 | `macos/slim-emu-vz` | Signed Swift binary wrapping Apple `Virtualization.framework` (`VZVirtualMachine`, `VZVirtioSocketDevice`, `VZFileHandleNetworkDeviceAttachment`, save/restore). |
 | `aosp/` | Custom AOSP VirtIO device tree, no-op AIDL HAL stubs, `SlimLauncher`, platform-signed `SlimUiBridge`, and build/strip-audit/packaging scripts. |

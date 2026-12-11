@@ -1,6 +1,6 @@
 ---
 title: AI Agents & MCP
-description: Connect coding agents (Antigravity, Claude Code, Codex) to isolated Android emulators via SlimEmu's built-in 19-tool MCP server.
+description: Connect coding agents (Antigravity, Claude Code, Codex) to isolated Android emulators via SlimEmu's built-in MCP server.
 ---
 
 import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
@@ -50,7 +50,7 @@ Multiple AI agents can run against the same host simultaneously:
 - `slim-emud` enforces host RAM and instance capacity limits (`--max-instances`, `--max-total-ram-mb`) and supports queued waiting (`wait_secs`).
 - If an agent exits without calling `emulator_release`, the daemon's PID/TTL reaper tears down the VM and archives its run logs automatically.
 
-## Complete 19-Tool MCP Catalog
+## Complete MCP Tool Catalog
 
 ### Lifecycle & Checkpoints
 
