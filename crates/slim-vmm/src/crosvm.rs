@@ -128,9 +128,11 @@ impl CrosvmBackend {
         ));
 
         // VirtIO-console serial output routed to host log file.
+        // Note: crosvm only supports `earlycon=true` on UART (`hardware=serial`),
+        // rejecting it on `hardware=virtio-console`.
         args.push("--serial".to_string());
         args.push(format!(
-            "type=file,hardware=virtio-console,path={},console=true,earlycon=true",
+            "type=file,hardware=virtio-console,path={},console=true",
             cfg.serial_log.display()
         ));
 
@@ -633,6 +635,12 @@ mod tests {
         assert!(args.contains(&"path=/run/vm-1/metadata.img".to_string()));
         assert!(args.contains(&"cid=7".to_string()));
         assert!(!args.contains(&"--vhost-user".to_string()));
+        let serial_arg = args
+            .iter()
+            .find(|a| a.contains("hardware=virtio-console"))
+            .expect("virtio-console serial arg should be present");
+        assert!(serial_arg.contains("console=true"));
+        assert!(!serial_arg.contains("earlycon"));
         assert_eq!(args.last().unwrap(), "/images/bzImage");
 
         let cfg_nat = test_vm_config(NetworkMode::default());

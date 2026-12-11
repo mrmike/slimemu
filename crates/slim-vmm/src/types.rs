@@ -172,14 +172,17 @@ pub fn build_kernel_cmdline(cfg: &VmConfig) -> String {
     ];
 
     // Allow images/users to override `androidboot.boot_devices` (e.g. via manifest or bootconfig).
-    // Include `40000000.pci` (Apple Virtualization.framework ARM64 PCI root bridge) alongside
-    // `virtio-pci` so `/dev/block/by-name/*` symlinks are created on both macOS VZ and Linux KVM.
+    // Include `40000000.pci` (Apple Virtualization.framework ARM64), `pci0000:00` (Linux x86_64
+    // crosvm), and `10000.pci` (Linux ARM64 crosvm) alongside `virtio-pci` so `/dev/block/by-name/*`
+    // symlinks are created on both macOS VZ and Linux KVM.
     let has_boot_devices_override = cfg
         .extra_cmdline
         .iter()
         .any(|arg| arg.starts_with("androidboot.boot_devices="));
     if !has_boot_devices_override {
-        parts.push("androidboot.boot_devices=40000000.pci,virtio-pci".to_string());
+        parts.push(
+            "androidboot.boot_devices=40000000.pci,pci0000:00,10000.pci,virtio-pci".to_string(),
+        );
     }
 
     if matches!(cfg.network, NetworkMode::Offline) {
@@ -256,7 +259,8 @@ mod tests {
         assert!(cmdline.contains("androidboot.adb.vsock_port=5555"));
         assert!(cmdline.contains("androidboot.slim.offline=1"));
         assert!(cmdline.contains("androidboot.hardware=slim_virtio"));
-        assert!(cmdline.contains("androidboot.boot_devices=40000000.pci,virtio-pci"));
+        assert!(cmdline
+            .contains("androidboot.boot_devices=40000000.pci,pci0000:00,10000.pci,virtio-pci"));
     }
 
     #[test]
@@ -272,6 +276,6 @@ mod tests {
         assert!(cmdline.contains("androidboot.hardware=cutf_cvm"));
         assert!(!cmdline.contains("androidboot.hardware=slim_virtio"));
         assert!(cmdline.contains("androidboot.boot_devices=40000000.pci"));
-        assert!(!cmdline.contains("40000000.pci,virtio-pci"));
+        assert!(!cmdline.contains("40000000.pci,pci0000:00"));
     }
 }
