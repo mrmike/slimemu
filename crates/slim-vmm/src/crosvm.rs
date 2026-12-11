@@ -38,9 +38,7 @@ pub struct CrosvmConfig {
 
 impl Default for CrosvmConfig {
     fn default() -> Self {
-        let crosvm_bin = std::env::var_os("SLIM_EMU_CROSVM")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("crosvm"));
+        let crosvm_bin = resolve_crosvm_bin().unwrap_or_else(|| PathBuf::from("crosvm"));
         Self {
             crosvm_bin,
             net_helper: NetHelperKind::Auto,
@@ -48,6 +46,28 @@ impl Default for CrosvmConfig {
             start_timeout: Duration::from_secs(15),
         }
     }
+}
+
+/// Locate the `crosvm` binary:
+/// 1. Explicit `SLIM_EMU_CROSVM` environment variable
+/// 2. Sibling `crosvm` binary bundled next to the current `slim-emu` / `slim-emud` executable
+/// 3. `crosvm` on `PATH`
+pub fn resolve_crosvm_bin() -> Option<PathBuf> {
+    if let Some(env_path) = std::env::var_os("SLIM_EMU_CROSVM") {
+        let path = PathBuf::from(env_path);
+        if binary_exists(&path) {
+            return Some(path);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("crosvm");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    find_in_path("crosvm")
 }
 
 struct RunningCrosvm {

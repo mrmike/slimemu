@@ -7,7 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-11
+
 ### Added
+- **Bundled Linux `crosvm` hypervisor**: Linux `x86_64` and `aarch64` release tarballs now bundle a prebuilt `crosvm` binary (with `balloon`, `gpu`, `qcow`, `net`, and snapshot support), automatically resolved next to `slim-emu` / `slim-emud` and installed by `install.sh`.
+- **`--no-wait-boot` flag on `slim-emu run`**: opt out of waiting for `sys.boot_completed=1` when only waiting for guest ADB vsock `:5555`.
+- **Android 16 `x86_64` image documentation**: marked `android-36` (`x86_64`, `0.1.0-aosp16-r4`, `~912 MB`) as available in docs.
+
+### Fixed
+- **`slim-emu run --exec` boot readiness**: wait for `sys.boot_completed=1` (via `slim-agentd` ping with `adb` fallback) within `--boot-timeout` before reporting ready or executing `--exec`.
+- **Linux `ext4` / `qcow2` golden snapshots & checkpoints**: materialize standalone raw disks when committing golden snapshots and mid-session checkpoints so snapshots never depend on deleted/mutated `work_dir` backing files, and auto-detect `qcow2` backing format in `create_qcow2_overlay`.
+- **`crosvm` snapshot disk-vs-memory consistency**: suspend `crosvm` before `snapshot take` + disk copy in `prewarm_golden` and `checkpoint_save` (and always resume live leases after `checkpoint_save`).
+- **Linux CPU model snapshot keying**: include a `/proc/cpuinfo` CPU fingerprint in `host_os_version()` on Linux so KVM snapshots invalidate cleanly across heterogeneous x86_64/ARM64 CI runners.
+
+### Previous Unreleased Highlights (included in 0.1.1)
 - **Mid-session network toggle**: `slim-emu network on|off|status` CLI commands, daemon RPCs, and MCP `set_network` tool to disconnect/reconnect guest Ethernet (`eth0`) and Android `ConnectivityManager` mid-session without restarting the VM.
 - **Screenshot/input coordinate alignment**: MCP `screenshot` now reports native `display_width`, `display_height`, `scale_x`, and `scale_y`; MCP `tap` and `swipe` accept `coordinate_space: "screenshot"` or explicit `image_width`/`image_height` for automatic scaling.
 - **Live viewer keyboard & clipboard paste**: interactive keyboard typing, special keys, and paste support in `slim-emu view`.
