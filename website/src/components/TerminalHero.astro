@@ -21,7 +21,7 @@ const scenarios = [
   {
     id: 'mcp',
     label: 'AI Agent MCP',
-    status: 'slim-emu mcp · 19 tools · vsock :7000',
+    status: 'slim-emu mcp · vsock :7000',
     command: 'slim-emu mcp --image android-36',
     lines: [
       { kind: 'meta', text: '→ MCP stdio server ready (PID-bound lease · auto-reaped on exit)' },
@@ -159,7 +159,7 @@ const scenarios = [
 
   const statusByScenario: Record<string, string> = {
     parallel: 'slim-emud · 8/8 leases · Apple Silicon',
-    mcp: 'slim-emu mcp · 19 tools · vsock :7000',
+    mcp: 'slim-emu mcp · vsock :7000',
     ci: 'crosvm + /dev/kvm · rootless · offline',
     viewer: 'vsock :7001 · 0% idle CPU when closed',
   };

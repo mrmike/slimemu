@@ -22,7 +22,7 @@ Every SlimEmu workflow is driven through a single binary: **`slim-emu`**.
 | [`network`](#slim-emu-network) | Toggle or inspect guest Ethernet (`eth0`) networking mid-session (`on`, `off`, `status`) |
 | [`image`](#slim-emu-image) | Pull, list, inspect, verify, or remove image bundles |
 | [`view`](#slim-emu-view) | Open the on-demand interactive browser live viewer |
-| [`mcp`](#slim-emu-mcp) | Run the 19-tool MCP stdio server for AI coding agents |
+| [`mcp`](#slim-emu-mcp) | Run the MCP stdio server for AI coding agents |
 | [`screenshot` / `ui-tree` / input](#direct-guest-control-commands) | Fast vsock guest actions (`screenshot`, `ui-tree`, `tap`, `type`, `swipe`, `press-key`, `shell`, `logcat`) |
 | [`logs`](#slim-emu-logs) | List, view, locate, and prune archived run logs |
 | [`clone-disk`](#slim-emu-clone-disk) | Clone a raw disk image using copy-on-write |
@@ -273,7 +273,7 @@ slim-emu view <lease-id> --port 8080 --fps 30 --max-dimension 1080
 
 ### `slim-emu mcp`
 
-Starts a per-session Model Context Protocol (MCP) stdio server exposing all 19 emulator tools. See [AI Agents & MCP](/docs/ai-agents-mcp/) for client configuration.
+Starts a per-session Model Context Protocol (MCP) stdio server exposing SlimEmu's emulator tools. See [AI Agents & MCP](/docs/ai-agents-mcp/) for client configuration.
 
 ```bash
 slim-emu mcp --image android-36
