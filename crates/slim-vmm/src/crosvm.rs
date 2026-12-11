@@ -387,6 +387,56 @@ impl VmmBackend for CrosvmBackend {
         Ok(())
     }
 
+    async fn suspend(&self, handle: &VmHandle) -> Result<(), VmmError> {
+        let control_socket = {
+            let guard = self.instances.lock().await;
+            let inst = guard.get(&handle.id).ok_or_else(|| VmmError::UnknownVm {
+                id: handle.id.clone(),
+            })?;
+            inst.control_socket.clone()
+        };
+
+        let output = Command::new(&self.config.crosvm_bin)
+            .arg("suspend")
+            .arg(&control_socket)
+            .output()
+            .await?;
+
+        if !output.status.success() {
+            return Err(VmmError::CommandFailed {
+                action: "crosvm suspend".to_string(),
+                message: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            });
+        }
+
+        Ok(())
+    }
+
+    async fn resume(&self, handle: &VmHandle) -> Result<(), VmmError> {
+        let control_socket = {
+            let guard = self.instances.lock().await;
+            let inst = guard.get(&handle.id).ok_or_else(|| VmmError::UnknownVm {
+                id: handle.id.clone(),
+            })?;
+            inst.control_socket.clone()
+        };
+
+        let output = Command::new(&self.config.crosvm_bin)
+            .arg("resume")
+            .arg(&control_socket)
+            .output()
+            .await?;
+
+        if !output.status.success() {
+            return Err(VmmError::CommandFailed {
+                action: "crosvm resume".to_string(),
+                message: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            });
+        }
+
+        Ok(())
+    }
+
     async fn restore_snapshot(&self, cfg: VmConfig, snap_dir: &Path) -> Result<VmHandle, VmmError> {
         let snap_path = snap_dir.join("vm.snap");
         self.launch(cfg, Some(&snap_path)).await
