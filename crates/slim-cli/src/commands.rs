@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
-use slim_proto::{Arch, DiskFormat, NetworkMode, VSOCK_PORT_ADB};
+use slim_proto::{AgentResponse, Arch, DiskFormat, NetworkMode, VSOCK_PORT_ADB};
 use slim_storage::{
     archive_run_logs, clone_disk, find_run_log, generate_manifest, list_run_logs, max_log_archives,
     now_unix_secs, probe_cow_support, prune_run_logs, CowCapabilities, CowStrategy, ImageBundle,
@@ -12,8 +12,8 @@ use slim_storage::{
 };
 use slim_vmm::crosvm::find_in_path;
 use slim_vmm::{
-    adb_connect, adb_disconnect, wait_for_vsock_port, AdbBridge, BackendKind, CidAllocator,
-    CrosvmBackend, DiskSpec, VmConfig, VmDisks, VmmBackend, VzBackend,
+    adb_connect, adb_disconnect, wait_for_vsock_port, AdbBridge, AgentClient, AgentEndpoint,
+    BackendKind, CidAllocator, CrosvmBackend, DiskSpec, VmConfig, VmDisks, VmmBackend, VzBackend,
 };
 use tokio::process::Command;
 use tracing::{info, warn};
@@ -155,60 +155,106 @@ pub async fn run_vm(args: RunArgs) -> Result<i32> {
     let adb_serial = bridge.adb_serial();
 
     if !args.no_wait_adb {
+        let boot_budget = Duration::from_secs(args.boot_timeout);
         info!(
             vm_id = %vm_id,
             timeout_s = args.boot_timeout,
             "waiting for guest adbd on virtio-vsock:5555"
         );
-        if let Err(err) = wait_for_vsock_port(
-            backend.as_ref(),
-            &handle,
-            VSOCK_PORT_ADB,
-            Duration::from_secs(args.boot_timeout),
-        )
-        .await
+        if let Err(err) =
+            wait_for_vsock_port(backend.as_ref(), &handle, VSOCK_PORT_ADB, boot_budget).await
         {
             warn!(vm_id = %vm_id, error = %err, "timed out waiting for guest ADB; check serial log at {}", workspace.serial_log.display());
             bridge.shutdown().await;
             let _ = backend.stop(&handle).await;
-            let mut summary = RunSummary {
-                id: vm_id.clone(),
-                mode: "ephemeral_run".to_string(),
-                image: image_arg,
-                backend: backend.name().to_string(),
-                ram_mb: args.ram.unwrap_or(bundle.default_ram_mb),
-                cpus: args.cpus,
-                offline: args.offline,
-                restored_from_snapshot: false,
-                started_at_unix,
-                ended_at_unix: now_unix_secs(),
-                duration_ms: started_at.elapsed().as_millis() as u64,
-                boot_ready_ms: started_at.elapsed().as_millis() as u64,
-                teardown_reason: "boot_timeout".to_string(),
-                exit_code: None,
-                checkpoints: Vec::new(),
-                archived_files: Vec::new(),
-            };
-            if let Ok(dir) = archive_run_logs(
+            archive_failed_boot(
                 &paths,
-                &workspace.work_dir,
-                &mut summary,
+                &workspace,
+                &vm_id,
+                &image_arg,
+                backend.name(),
+                args.ram.unwrap_or(bundle.default_ram_mb),
+                args.cpus,
+                args.offline,
+                started_at_unix,
+                started_at.elapsed().as_millis() as u64,
                 None,
-                max_log_archives(),
-            ) {
-                info!(vm_id = %vm_id, archive = %dir.display(), "archived failed boot logs");
-            }
-            if !args.keep_disks {
-                let _ = workspace.cleanup();
-            }
+                args.keep_disks,
+            );
             return Err(err.into());
         }
 
+        let mut adb_connected = false;
         if !args.no_adb_connect {
             match adb_connect(&adb_serial).await {
-                Ok(msg) => info!(adb_serial = %adb_serial, response = %msg, "connected adb"),
+                Ok(msg) => {
+                    adb_connected = true;
+                    info!(adb_serial = %adb_serial, response = %msg, "connected adb");
+                }
                 Err(err) => {
                     warn!(adb_serial = %adb_serial, error = %err, "adb connect failed (continuing)")
+                }
+            }
+        }
+
+        if !args.no_wait_boot {
+            let remaining = boot_budget.saturating_sub(started_at.elapsed());
+            info!(
+                vm_id = %vm_id,
+                remaining_s = remaining.as_secs(),
+                "waiting for guest sys.boot_completed=1"
+            );
+            let agent_client = AgentClient::new(AgentEndpoint::from_vmm(
+                Arc::clone(&backend),
+                handle.clone(),
+            ));
+            let adb_for_poll = (!args.no_adb_connect).then_some(adb_serial.as_str());
+            if let Err(err) =
+                wait_for_boot_completed(Some(&agent_client), adb_for_poll, remaining, &vm_id).await
+            {
+                warn!(
+                    vm_id = %vm_id,
+                    error = %err,
+                    "timed out waiting for sys.boot_completed=1; check serial log at {}",
+                    workspace.serial_log.display()
+                );
+                let logcat_lines = if !args.no_adb_connect {
+                    capture_adb_logcat(&adb_serial).await
+                } else {
+                    None
+                };
+                if !args.no_adb_connect {
+                    adb_disconnect(&adb_serial).await;
+                }
+                bridge.shutdown().await;
+                let _ = backend.stop(&handle).await;
+                archive_failed_boot(
+                    &paths,
+                    &workspace,
+                    &vm_id,
+                    &image_arg,
+                    backend.name(),
+                    args.ram.unwrap_or(bundle.default_ram_mb),
+                    args.cpus,
+                    args.offline,
+                    started_at_unix,
+                    started_at.elapsed().as_millis() as u64,
+                    logcat_lines.as_deref(),
+                    args.keep_disks,
+                );
+                return Err(err);
+            }
+
+            // Ensure `adb` is connected after boot completes if the initial connect ran before
+            // `adbd` finished initializing.
+            if !args.no_adb_connect && !adb_connected {
+                match adb_connect(&adb_serial).await {
+                    Ok(msg) => {
+                        info!(adb_serial = %adb_serial, response = %msg, "connected adb");
+                    }
+                    Err(err) => {
+                        warn!(adb_serial = %adb_serial, error = %err, "adb connect failed (continuing)")
+                    }
                 }
             }
         }
@@ -334,6 +380,144 @@ pub async fn run_vm(args: RunArgs) -> Result<i32> {
     }
 
     Ok(exit_code)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn archive_failed_boot(
+    paths: &StoragePaths,
+    workspace: &InstanceWorkspace,
+    vm_id: &str,
+    image_arg: &str,
+    backend_name: &str,
+    ram_mb: u32,
+    cpus: u32,
+    offline: bool,
+    started_at_unix: u64,
+    elapsed_ms: u64,
+    logcat_lines: Option<&[String]>,
+    keep_disks: bool,
+) {
+    let mut summary = RunSummary {
+        id: vm_id.to_string(),
+        mode: "ephemeral_run".to_string(),
+        image: image_arg.to_string(),
+        backend: backend_name.to_string(),
+        ram_mb,
+        cpus,
+        offline,
+        restored_from_snapshot: false,
+        started_at_unix,
+        ended_at_unix: now_unix_secs(),
+        duration_ms: elapsed_ms,
+        boot_ready_ms: elapsed_ms,
+        teardown_reason: "boot_timeout".to_string(),
+        exit_code: None,
+        checkpoints: Vec::new(),
+        archived_files: Vec::new(),
+    };
+    if let Ok(dir) = archive_run_logs(
+        paths,
+        &workspace.work_dir,
+        &mut summary,
+        logcat_lines,
+        max_log_archives(),
+    ) {
+        info!(vm_id = %vm_id, archive = %dir.display(), "archived failed boot logs");
+    }
+    if !keep_disks {
+        let _ = workspace.cleanup();
+    }
+}
+
+async fn wait_for_boot_completed(
+    agent_client: Option<&AgentClient>,
+    adb_serial: Option<&str>,
+    timeout: Duration,
+    vm_id: &str,
+) -> Result<()> {
+    wait_for_boot_completed_with_adb(
+        agent_client,
+        adb_serial,
+        "adb",
+        timeout,
+        Duration::from_millis(250),
+        vm_id,
+    )
+    .await
+}
+
+async fn wait_for_boot_completed_with_adb(
+    agent_client: Option<&AgentClient>,
+    adb_serial: Option<&str>,
+    adb_bin: &str,
+    timeout: Duration,
+    poll_interval: Duration,
+    vm_id: &str,
+) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut adb_connected = adb_serial.is_some();
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            anyhow::bail!("timed out waiting for sys.boot_completed=1 on VM '{vm_id}'");
+        }
+
+        let probe_timeout = remaining.min(Duration::from_secs(2));
+        let mut agent_answered_not_ready = false;
+
+        if let Some(client) = agent_client {
+            if let Ok(Ok(AgentResponse::Pong { boot_completed, .. })) =
+                tokio::time::timeout(probe_timeout, client.ping()).await
+            {
+                if boot_completed {
+                    return Ok(());
+                }
+                agent_answered_not_ready = true;
+            }
+        }
+
+        // Fall back to `adb shell getprop sys.boot_completed` while `slim-agentd` is still
+        // starting or when running stock VirtIO images that do not ship `slim-agentd`.
+        if !agent_answered_not_ready {
+            if let Some(serial) = adb_serial {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    anyhow::bail!("timed out waiting for sys.boot_completed=1 on VM '{vm_id}'");
+                }
+                let adb_timeout = remaining.min(Duration::from_secs(2));
+                if !adb_connected {
+                    let connect_fut = Command::new(adb_bin).args(["connect", serial]).output();
+                    if matches!(
+                        tokio::time::timeout(adb_timeout, connect_fut).await,
+                        Ok(Ok(out)) if out.status.success()
+                    ) {
+                        adb_connected = true;
+                    }
+                }
+                let fut = Command::new(adb_bin)
+                    .args(["-s", serial, "shell", "getprop", "sys.boot_completed"])
+                    .output();
+                match tokio::time::timeout(adb_timeout, fut).await {
+                    Ok(Ok(out)) if out.status.success() => {
+                        if String::from_utf8_lossy(&out.stdout).trim() == "1" {
+                            return Ok(());
+                        }
+                    }
+                    Ok(Ok(_)) => {
+                        adb_connected = false;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            anyhow::bail!("timed out waiting for sys.boot_completed=1 on VM '{vm_id}'");
+        }
+        tokio::time::sleep(poll_interval.min(remaining)).await;
+    }
 }
 
 async fn capture_adb_logcat(adb_serial: &str) -> Option<Vec<String>> {
@@ -724,5 +908,138 @@ fn yes_no(b: bool) -> &'static str {
         "yes"
     } else {
         "no"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use slim_proto::{read_json_frame, write_json_frame, AgentRequest, AgentResponse};
+    use tempfile::tempdir;
+    use tokio::net::UnixListener;
+
+    use super::*;
+
+    async fn spawn_mock_agent(
+        sock_path: &Path,
+        ready_after_pings: usize,
+    ) -> tokio::task::JoinHandle<()> {
+        let listener = UnixListener::bind(sock_path).unwrap();
+        let pings = Arc::new(AtomicUsize::new(0));
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let pings = Arc::clone(&pings);
+                tokio::spawn(async move {
+                    if let Ok(AgentRequest::Ping) = read_json_frame(&mut stream).await {
+                        let count = pings.fetch_add(1, Ordering::SeqCst) + 1;
+                        let resp = AgentResponse::Pong {
+                            uptime_ms: 100,
+                            boot_completed: count >= ready_after_pings,
+                        };
+                        let _ = write_json_frame(&mut stream, &resp).await;
+                    }
+                });
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn wait_for_boot_completed_polls_agent_until_ready() {
+        let dir = tempdir().unwrap();
+        let sock = dir.path().join("agent.sock");
+        let server = spawn_mock_agent(&sock, 3).await;
+
+        let client = AgentClient::new(AgentEndpoint::from_unix_socket(&sock));
+        let res = wait_for_boot_completed_with_adb(
+            Some(&client),
+            None,
+            "adb",
+            Duration::from_secs(2),
+            Duration::from_millis(20),
+            "vm-test-agent",
+        )
+        .await;
+
+        server.abort();
+        assert!(res.is_ok(), "expected boot completion, got: {res:?}");
+    }
+
+    #[tokio::test]
+    async fn wait_for_boot_completed_times_out_when_never_ready() {
+        let dir = tempdir().unwrap();
+        let sock = dir.path().join("agent.sock");
+        let server = spawn_mock_agent(&sock, usize::MAX).await;
+
+        let client = AgentClient::new(AgentEndpoint::from_unix_socket(&sock));
+        let err = wait_for_boot_completed_with_adb(
+            Some(&client),
+            None,
+            "adb",
+            Duration::from_millis(120),
+            Duration::from_millis(20),
+            "vm-test-timeout",
+        )
+        .await
+        .unwrap_err();
+
+        server.abort();
+        assert!(
+            err.to_string().contains("sys.boot_completed=1"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wait_for_boot_completed_falls_back_to_adb_when_agent_unavailable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let missing_sock = dir.path().join("missing-agent.sock");
+        let counter_file = dir.path().join("adb_calls");
+        let fake_adb = dir.path().join("fake-adb");
+
+        let script = format!(
+            "#!/usr/bin/env sh\n\
+             set -eu\n\
+             COUNT_FILE=\"{}\"\n\
+             if [ \"${{1:-}}\" = \"connect\" ]; then\n\
+               exit 0\n\
+             fi\n\
+             N=0\n\
+             if [ -f \"$COUNT_FILE\" ]; then\n\
+               N=$(cat \"$COUNT_FILE\")\n\
+             fi\n\
+             N=$((N + 1))\n\
+             echo \"$N\" > \"$COUNT_FILE\"\n\
+             if [ \"$N\" -ge 2 ]; then\n\
+               echo \"1\"\n\
+             else\n\
+               echo \"\"\n\
+             fi\n",
+            counter_file.display()
+        );
+        std::fs::write(&fake_adb, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_adb).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_adb, perms).unwrap();
+
+        let client = AgentClient::new(AgentEndpoint::from_unix_socket(&missing_sock));
+        let res = wait_for_boot_completed_with_adb(
+            Some(&client),
+            Some("127.0.0.1:5555"),
+            fake_adb.to_str().unwrap(),
+            Duration::from_secs(2),
+            Duration::from_millis(20),
+            "vm-test-adb-fallback",
+        )
+        .await;
+
+        assert!(
+            res.is_ok(),
+            "expected adb fallback to succeed, got: {res:?}"
+        );
     }
 }

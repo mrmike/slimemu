@@ -87,10 +87,11 @@ slim-emu run \
 | `--backend <KIND>` | `auto` | Hypervisor backend (`auto`, `vz`, `crosvm`) |
 | `--cow <STRATEGY>` | `auto` | Disk cloning strategy (`auto`, `clonefile`, `reflink`, `qcow2`, `copy`) |
 | `--cmdline <ARG>` | — | Append extra kernel command-line argument (repeatable) |
-| `--boot-timeout <SECS>` | `60` | Max seconds to wait for guest ADB vsock port `:5555` |
+| `--boot-timeout <SECS>` | `60` | Max seconds to wait for guest ADB (`vsock:5555`) and `sys.boot_completed=1` |
 | `--verify` | `false` | Verify SHA-256 checksums in `manifest.json` before booting |
 | `--keep-disks` | `false` | Preserve ephemeral overlay disks and workspace on exit for debugging |
 | `--no-wait-adb` | `false` | Return immediately without waiting for vsock `:5555` |
+| `--no-wait-boot` | `false` | Skip waiting for `sys.boot_completed=1` after guest ADB is reachable |
 | `--no-adb-connect` | `false` | Skip running `adb connect 127.0.0.1:<port>` automatically |
 | `--no-balloon` | `false` | Disable `virtio-balloon` memory reclamation |
 | `--json` | `false` | Print a single machine-readable JSON status payload once ready |
