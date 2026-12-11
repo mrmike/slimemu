@@ -71,14 +71,14 @@ Multiple AI agents can run against the same host simultaneously:
 | `launch_app` | Launch an installed Android app by `package` (and optional `activity`). |
 | `clear_app_data` | Clear stored app data and caches (`pm clear`). |
 | `shell` | Execute a shell command inside the guest over fast vsock RPC (no `adb` fork overhead). |
-| `logcat` | Fetch recent guest `logcat` lines with optional tag/text filter. |
+| `logcat` | Fetch recent guest `logcat` lines with optional `filter`, `buffer` (`all`, `main`, `system`, `crash`, `events`, `radio`), `since_lease_start`, or `clear: true`. |
 | `set_network` | Toggle guest Ethernet (`eth0`) networking online or offline mid-session (`online: true \| false`), immediately cutting app TCP/HTTP/DNS traffic and updating Android `ConnectivityManager`. |
 
 ### UI, Vision & Input (`SlimUiBridge`)
 
 | Tool | Purpose |
 |---|---|
-| `screenshot` | Capture a fast (`<50ms`) `png`, `jpeg`, or `webp` screenshot via `SurfaceControl` with optional `max_dimension` downscale for vision tokens. |
+| `screenshot` | Capture a fast (`<50ms`) `png`, `jpeg`, or `webp` screenshot via `SurfaceControl` with optional `max_dimension` downscale and optional `save_path` to write the decoded file to disk. |
 | `ui_tree` | Dump the live Accessibility & Jetpack Compose Semantics tree (`<30ms`), pruned to interactive/visible nodes by default. |
 | `tap` | Inject a touchscreen tap at pixel coordinates `(x, y)`. |
 | `type_text` | Type text into the currently focused guest input field. |

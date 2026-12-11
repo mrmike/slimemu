@@ -1,8 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use slim_proto::{AgentRequest, AgentResponse, ElementSelector, ImageFormat, InputEvent, UiNode};
@@ -62,6 +64,7 @@ enum CoordinateSpace {
 pub struct McpServer {
     provider: Arc<dyn SessionProvider>,
     session: Mutex<Option<BoundSession>>,
+    lease_started_at: Mutex<Option<SystemTime>>,
     last_screenshot: Mutex<Option<ScreenshotMetrics>>,
     cached_display_size: Mutex<Option<(u32, u32)>>,
 }
@@ -71,6 +74,7 @@ impl McpServer {
         Self {
             provider,
             session: Mutex::new(None),
+            lease_started_at: Mutex::new(None),
             last_screenshot: Mutex::new(None),
             cached_display_size: Mutex::new(None),
         }
@@ -90,12 +94,14 @@ impl McpServer {
             adb_serial = %acquired.adb_serial,
             "auto-bound MCP session to emulator lease"
         );
+        *self.lease_started_at.lock().await = Some(SystemTime::now());
         *guard = Some(acquired.clone());
         Ok(acquired)
     }
 
     /// Release any held emulator lease cleanly (called on `emulator_release` and stdio EOF).
     pub async fn release_session(&self) -> Result<()> {
+        *self.lease_started_at.lock().await = None;
         *self.last_screenshot.lock().await = None;
         *self.cached_display_size.lock().await = None;
         let existing = self.session.lock().await.take();
@@ -271,6 +277,7 @@ impl McpServer {
                 }
                 let req: AcquireSessionRequest = serde_json::from_value(args)?;
                 let sess = self.provider.acquire(req).await?;
+                *self.lease_started_at.lock().await = Some(SystemTime::now());
                 *guard = Some(sess.clone());
                 Ok(text_result(json!({
                     "lease_id": sess.lease_id,
@@ -362,16 +369,111 @@ impl McpServer {
             }
             "logcat" => {
                 let sess = self.ensure_session().await?;
+                let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+                if clear {
+                    let resp = sess
+                        .agent
+                        .exec_shell("logcat -b all -c 2>/dev/null || logcat -c", Some(5_000))
+                        .await?;
+                    return match resp {
+                        AgentResponse::ShellResult { exit_code: 0, .. } => {
+                            Ok(text_result(json!({ "cleared": true })))
+                        }
+                        AgentResponse::ShellResult {
+                            exit_code,
+                            stdout,
+                            stderr,
+                        } => anyhow::bail!(
+                            "logcat_clear_failed (exit {exit_code}): {} {}",
+                            stdout.trim(),
+                            stderr.trim()
+                        ),
+                        other => agent_resp_to_mcp(other),
+                    };
+                }
+
                 let lines = args.get("lines").and_then(Value::as_u64).unwrap_or(200) as u32;
                 let filter = args
                     .get("filter")
                     .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned);
-                let resp = sess
-                    .agent
-                    .call(&AgentRequest::Logcat { lines, filter })
-                    .await?;
-                agent_resp_to_mcp(resp)
+                let buffer = args
+                    .get("buffer")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let since_lease_start = args
+                    .get("since_lease_start")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                if buffer.is_none() && !since_lease_start {
+                    let resp = sess
+                        .agent
+                        .call(&AgentRequest::Logcat { lines, filter })
+                        .await?;
+                    return agent_resp_to_mcp(resp);
+                }
+
+                let mut cmd_parts = vec!["logcat".to_string(), "-d".to_string()];
+                if let Some(buf) = buffer {
+                    match buf {
+                        "all" | "main" | "system" | "crash" | "events" | "radio" => {
+                            cmd_parts.push("-b".to_string());
+                            cmd_parts.push(buf.to_string());
+                        }
+                        other => anyhow::bail!(
+                            "invalid logcat buffer '{other}' (expected one of: all, main, system, crash, events, radio)"
+                        ),
+                    }
+                }
+
+                let mut used_since_ts = false;
+                if since_lease_start {
+                    if let Some(started_at) = *self.lease_started_at.lock().await {
+                        let ts = format_utc_logcat_timestamp(started_at);
+                        cmd_parts.push("-T".to_string());
+                        cmd_parts.push(shell_single_quote(&ts));
+                        used_since_ts = true;
+                    }
+                }
+                if !used_since_ts {
+                    cmd_parts.push("-t".to_string());
+                    cmd_parts.push(lines.to_string());
+                }
+                if let Some(spec) = filter.as_deref() {
+                    cmd_parts.push(shell_single_quote(spec));
+                }
+
+                let cmd = cmd_parts.join(" ");
+                let resp = sess.agent.exec_shell(&cmd, Some(10_000)).await?;
+                match resp {
+                    AgentResponse::ShellResult {
+                        exit_code: 0,
+                        stdout,
+                        ..
+                    } => {
+                        let mut out_lines: Vec<String> =
+                            stdout.lines().map(ToOwned::to_owned).collect();
+                        let max_lines = lines as usize;
+                        if used_since_ts && out_lines.len() > max_lines {
+                            out_lines = out_lines.split_off(out_lines.len() - max_lines);
+                        }
+                        Ok(text_result(json!({ "lines": out_lines })))
+                    }
+                    AgentResponse::ShellResult {
+                        exit_code,
+                        stdout,
+                        stderr,
+                    } => anyhow::bail!(
+                        "logcat_failed (exit {exit_code}): {} {}",
+                        stdout.trim(),
+                        stderr.trim()
+                    ),
+                    other => agent_resp_to_mcp(other),
+                }
             }
             "set_network" => {
                 let sess = self.ensure_session().await?;
@@ -390,6 +492,12 @@ impl McpServer {
                     .get("max_dimension")
                     .and_then(Value::as_u64)
                     .map(|v| v as u32);
+                let save_path = args
+                    .get("save_path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from);
                 let resp = sess.agent.screenshot(format, max_dimension).await?;
                 match resp {
                     AgentResponse::Screenshot {
@@ -415,14 +523,31 @@ impl McpServer {
                             display_width: dw,
                             display_height: dh,
                         });
-                        agent_resp_to_mcp(AgentResponse::Screenshot {
+
+                        let saved_meta = if let Some(path) = save_path {
+                            let bytes = BASE64
+                                .decode(&data_base64)
+                                .map_err(|e| anyhow::anyhow!("invalid screenshot base64: {e}"))?;
+                            if let Some(parent) =
+                                path.parent().filter(|p| !p.as_os_str().is_empty())
+                            {
+                                tokio::fs::create_dir_all(parent).await?;
+                            }
+                            tokio::fs::write(&path, &bytes).await?;
+                            Some((path.display().to_string(), bytes.len()))
+                        } else {
+                            None
+                        };
+
+                        screenshot_resp_to_mcp(
                             format,
                             width,
                             height,
-                            display_width: Some(dw),
-                            display_height: Some(dh),
+                            dw,
+                            dh,
                             data_base64,
-                        })
+                            saved_meta,
+                        )
                     }
                     other => agent_resp_to_mcp(other),
                 }
@@ -973,6 +1098,71 @@ fn round_scale(display_dim: u32, image_dim: u32) -> f64 {
     (raw * 10_000.0).round() / 10_000.0
 }
 
+fn format_utc_logcat_timestamp(time: SystemTime) -> String {
+    let secs = time
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+
+    // Howard Hinnant's civil-from-days algorithm (UTC).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.000")
+}
+
+fn screenshot_resp_to_mcp(
+    format: ImageFormat,
+    width: u32,
+    height: u32,
+    display_width: u32,
+    display_height: u32,
+    data_base64: String,
+    saved_meta: Option<(String, usize)>,
+) -> Result<Value> {
+    let mut meta = json!({
+        "width": width,
+        "height": height,
+        "display_width": display_width,
+        "display_height": display_height,
+        "scale_x": round_scale(display_width, width),
+        "scale_y": round_scale(display_height, height),
+        "format": format
+    });
+    if let Some((saved_path, bytes)) = saved_meta {
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert("saved_path".to_string(), json!(saved_path));
+            obj.insert("bytes".to_string(), json!(bytes));
+        }
+    }
+    Ok(json!({
+        "content": [
+            {
+                "type": "image",
+                "data": data_base64,
+                "mimeType": format.mime_type()
+            },
+            {
+                "type": "text",
+                "text": serde_json::to_string(&meta)?
+            }
+        ]
+    }))
+}
+
 fn agent_resp_to_mcp(resp: AgentResponse) -> Result<Value> {
     match resp {
         AgentResponse::Screenshot {
@@ -985,27 +1175,7 @@ fn agent_resp_to_mcp(resp: AgentResponse) -> Result<Value> {
         } => {
             let dw = display_width.unwrap_or(width);
             let dh = display_height.unwrap_or(height);
-            Ok(json!({
-                "content": [
-                    {
-                        "type": "image",
-                        "data": data_base64,
-                        "mimeType": format.mime_type()
-                    },
-                    {
-                        "type": "text",
-                        "text": serde_json::to_string(&json!({
-                            "width": width,
-                            "height": height,
-                            "display_width": dw,
-                            "display_height": dh,
-                            "scale_x": round_scale(dw, width),
-                            "scale_y": round_scale(dh, height),
-                            "format": format
-                        }))?
-                    }
-                ]
-            }))
+            screenshot_resp_to_mcp(format, width, height, dw, dh, data_base64, None)
         }
         AgentResponse::UiTree { nodes, .. } => Ok(text_result(json!({ "nodes": nodes }))),
         AgentResponse::Error { code, message } => {
@@ -1990,5 +2160,160 @@ mod tests {
             serde_json::from_str(on_env["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(on_payload["online"], true);
         assert_eq!(on_payload["ipv4"], "10.0.2.16");
+    }
+
+    #[tokio::test]
+    async fn mcp_screenshot_save_path_writes_decoded_file_and_returns_metadata() {
+        use slim_proto::{read_json_frame, write_json_frame};
+        use tokio::net::UnixListener;
+
+        let dir = tempdir().unwrap();
+        let agent_sock = dir.path().join("agent-save.sock");
+        let listener = UnixListener::bind(&agent_sock).unwrap();
+
+        let fake_png = b"\x89PNG\r\n\x1a\nfake-png-payload";
+        let fake_b64 = BASE64.encode(fake_png);
+
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let req: AgentRequest = read_json_frame(&mut s).await.unwrap();
+            assert!(matches!(req, AgentRequest::Screenshot { .. }));
+            write_json_frame(
+                &mut s,
+                &AgentResponse::Screenshot {
+                    format: ImageFormat::Png,
+                    width: 720,
+                    height: 1280,
+                    display_width: Some(720),
+                    display_height: Some(1280),
+                    data_base64: fake_b64,
+                },
+            )
+            .await
+            .unwrap();
+        });
+
+        let provider: Arc<dyn SessionProvider> = Arc::new(StaticSessionProvider::new(
+            "lease-save",
+            "127.0.0.1:15566",
+            "mock",
+            AgentEndpoint::from_unix_socket(&agent_sock),
+        ));
+        let mcp = McpServer::new(provider);
+
+        let out_file = dir.path().join("nested/pr-artifacts/screen.png");
+        let req_json = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "screenshot",
+                "arguments": {
+                    "format": "png",
+                    "save_path": out_file.display().to_string()
+                }
+            }
+        });
+        let reply = mcp.handle_line(&req_json.to_string()).await.unwrap();
+        let env: Value = serde_json::from_str(&reply).unwrap();
+        assert!(env["result"].get("isError").is_none());
+        assert_eq!(env["result"]["content"][0]["type"], "image");
+
+        let meta: Value =
+            serde_json::from_str(env["result"]["content"][1]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(meta["saved_path"], out_file.display().to_string());
+        assert_eq!(meta["bytes"], fake_png.len());
+        assert_eq!(std::fs::read(&out_file).unwrap(), fake_png);
+    }
+
+    #[tokio::test]
+    async fn mcp_logcat_supports_crash_buffer_since_lease_start_and_clear() {
+        use slim_proto::{read_json_frame, write_json_frame};
+        use tokio::net::UnixListener;
+
+        let dir = tempdir().unwrap();
+        let agent_sock = dir.path().join("agent-logcat.sock");
+        let listener = UnixListener::bind(&agent_sock).unwrap();
+
+        let captured_cmds = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured_clone = Arc::clone(&captured_cmds);
+
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let req: AgentRequest = read_json_frame(&mut s).await.unwrap();
+                let resp = match req {
+                    AgentRequest::ExecShell { command, .. } => {
+                        captured_clone.lock().await.push(command.clone());
+                        if command.contains("-c") {
+                            AgentResponse::ShellResult {
+                                exit_code: 0,
+                                stdout: String::new(),
+                                stderr: String::new(),
+                            }
+                        } else {
+                            AgentResponse::ShellResult {
+                                exit_code: 0,
+                                stdout: "12-11 14:15:46.100 E AndroidRuntime: FATAL\n".to_string(),
+                                stderr: String::new(),
+                            }
+                        }
+                    }
+                    other => panic!("unexpected req: {other:?}"),
+                };
+                write_json_frame(&mut s, &resp).await.unwrap();
+            }
+        });
+
+        let provider: Arc<dyn SessionProvider> = Arc::new(StaticSessionProvider::new(
+            "lease-logcat",
+            "127.0.0.1:15567",
+            "mock",
+            AgentEndpoint::from_unix_socket(&agent_sock),
+        ));
+        let mcp = McpServer::new(provider);
+
+        let crash_reply = mcp
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"logcat","arguments":{"buffer":"crash","since_lease_start":true,"lines":50}}}"#,
+            )
+            .await
+            .unwrap();
+        let crash_env: Value = serde_json::from_str(&crash_reply).unwrap();
+        assert!(crash_env["result"].get("isError").is_none());
+        let crash_payload: Value =
+            serde_json::from_str(crash_env["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(crash_payload["lines"].as_array().unwrap().len(), 1);
+
+        let clear_reply = mcp
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"logcat","arguments":{"clear":true}}}"#,
+            )
+            .await
+            .unwrap();
+        let clear_env: Value = serde_json::from_str(&clear_reply).unwrap();
+        assert!(clear_env["result"].get("isError").is_none());
+        let clear_payload: Value =
+            serde_json::from_str(clear_env["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(clear_payload["cleared"], true);
+
+        let cmds = captured_cmds.lock().await;
+        assert!(cmds[0].contains("logcat -d -b crash -T '"));
+        assert!(cmds[1].contains("logcat -b all -c"));
+    }
+
+    #[test]
+    fn format_utc_logcat_timestamp_formats_epoch_accurately() {
+        assert_eq!(
+            format_utc_logcat_timestamp(UNIX_EPOCH),
+            "1970-01-01 00:00:00.000"
+        );
+        // 2024-02-29 23:59:59 UTC (leap day) = 1709251199
+        assert_eq!(
+            format_utc_logcat_timestamp(UNIX_EPOCH + Duration::from_secs(1_709_251_199)),
+            "2024-02-29 23:59:59.000"
+        );
     }
 }
