@@ -479,7 +479,7 @@ pub struct RunArgs {
     #[arg(long = "cmdline")]
     pub extra_cmdline: Vec<String>,
 
-    /// Maximum seconds to wait for guest ADB vsock port (`5555`) to accept connections.
+    /// Maximum seconds to wait for guest ADB (`vsock:5555`) and Android boot completion (`sys.boot_completed=1`).
     #[arg(long, default_value_t = 60)]
     pub boot_timeout: u64,
 
@@ -490,6 +490,10 @@ pub struct RunArgs {
     /// Skip waiting for guest vsock port 5555 before reporting ready (useful for kernel bring-up).
     #[arg(long)]
     pub no_wait_adb: bool,
+
+    /// Skip waiting for Android `sys.boot_completed=1` after guest ADB is reachable.
+    #[arg(long)]
+    pub no_wait_boot: bool,
 
     /// Skip calling `adb connect 127.0.0.1:<port>` automatically.
     #[arg(long)]
