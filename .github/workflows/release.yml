@@ -12,6 +12,7 @@ permissions:
 env:
   CROSVM_REV: 8d37451850b24e464ce82cf64f2351a0b6efd7bf
   CROSVM_FEATURES: balloon,gpu,qcow,net,default-no-sandbox
+  CROSVM_CACHE_KEY_TAG: balloon-gpu-qcow-net-nosandbox
 
 jobs:
   build-crosvm:
@@ -32,7 +33,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: crosvm-dist/crosvm
-          key: crosvm-${{ matrix.target }}-${{ env.CROSVM_REV }}-${{ env.CROSVM_FEATURES }}
+          key: crosvm-${{ matrix.target }}-${{ env.CROSVM_REV }}-${{ env.CROSVM_CACHE_KEY_TAG }}
 
       - name: Install crosvm build dependencies
         if: steps.crosvm-cache.outputs.cache-hit != 'true'

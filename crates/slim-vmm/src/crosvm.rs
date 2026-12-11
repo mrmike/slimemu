@@ -563,7 +563,6 @@ pub fn find_in_path(binary: &str) -> Option<PathBuf> {
     None
 }
 
-#[cfg(target_os = "linux")]
 fn binary_exists(bin: &Path) -> bool {
     if bin.is_absolute() || bin.components().count() > 1 {
         bin.is_file()
