@@ -174,17 +174,33 @@ pub fn build_kernel_cmdline(cfg: &VmConfig) -> String {
     ];
 
     // Allow images/users to override `androidboot.boot_devices` (e.g. via manifest or bootconfig).
-    // Include `40000000.pci` (Apple Virtualization.framework ARM64), `pci0000:00` (Linux x86_64
-    // crosvm), and `10000.pci` (Linux ARM64 crosvm) alongside `virtio-pci` so `/dev/block/by-name/*`
-    // symlinks are created on both macOS VZ and Linux KVM.
+    // - ARM64: Apple Virtualization.framework (`40000000.pci`) and Linux ARM64 crosvm (`10000.pci`)
+    //   expose VirtIO-PCI under `/sys/devices/platform/<addr>.pci/...`, matched by platform name.
+    // - x86_64: Linux crosvm exposes VirtIO-PCI directly under `/sys/devices/pci0000:00/0000:00:XX.0/...`
+    //   without a `/platform/` segment, so AOSP first-stage `init` requires the explicit PCI slot
+    //   path (`pci0000:00/0000:00:XX.0`) to create `/dev/block/by-name/*` symlinks.
     let has_boot_devices_override = cfg
         .extra_cmdline
         .iter()
         .any(|arg| arg.starts_with("androidboot.boot_devices="));
     if !has_boot_devices_override {
-        parts.push(
-            "androidboot.boot_devices=40000000.pci,pci0000:00,10000.pci,virtio-pci".to_string(),
-        );
+        match cfg.arch {
+            Arch::X86_64 => {
+                let slots: Vec<String> = (1..=10)
+                    .map(|slot| format!("pci0000:00/0000:00:{slot:02x}.0"))
+                    .collect();
+                parts.push(format!(
+                    "androidboot.boot_devices={},pci0000:00,virtio-pci",
+                    slots.join(",")
+                ));
+            }
+            Arch::Arm64 => {
+                parts.push(
+                    "androidboot.boot_devices=40000000.pci,pci0000:00,10000.pci,virtio-pci"
+                        .to_string(),
+                );
+            }
+        }
     }
 
     if matches!(cfg.network, NetworkMode::Offline) {
@@ -279,5 +295,14 @@ mod tests {
         assert!(!cmdline.contains("androidboot.hardware=slim_virtio"));
         assert!(cmdline.contains("androidboot.boot_devices=40000000.pci"));
         assert!(!cmdline.contains("40000000.pci,pci0000:00"));
+    }
+
+    #[test]
+    fn kernel_cmdline_x86_64_includes_crosvm_pci_slots() {
+        let mut cfg = sample_cfg(Vec::new(), NetworkMode::Offline);
+        cfg.arch = Arch::X86_64;
+        let cmdline = build_kernel_cmdline(&cfg);
+        assert!(cmdline.contains("androidboot.boot_devices=pci0000:00/0000:00:01.0,"));
+        assert!(cmdline.contains("pci0000:00/0000:00:0a.0,pci0000:00,virtio-pci"));
     }
 }

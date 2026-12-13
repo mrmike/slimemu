@@ -670,6 +670,7 @@ impl LeaseManager {
 
         let temp_id = format!("golden-{}", &Uuid::new_v4().to_string()[..8]);
         let cid_lease = self.cid_allocator.allocate()?;
+        let started_at_unix = now_unix_secs();
         let boot_started = Instant::now();
         let (cfg, handle) = self
             .cold_boot_instance(
@@ -821,6 +822,66 @@ impl LeaseManager {
         .await;
 
         let _ = self.backend.stop(&handle).await;
+
+        let result = match result {
+            Ok(ok) => Ok(ok),
+            Err(err) => {
+                let mut summary = RunSummary {
+                    id: temp_id.clone(),
+                    mode: "golden_prewarm".to_string(),
+                    image: image.to_string(),
+                    backend: handle.backend.clone(),
+                    ram_mb: ram,
+                    cpus,
+                    offline,
+                    restored_from_snapshot: false,
+                    started_at_unix,
+                    ended_at_unix: now_unix_secs(),
+                    duration_ms: boot_started.elapsed().as_millis() as u64,
+                    boot_ready_ms: 0,
+                    teardown_reason: "prewarm_failed".to_string(),
+                    exit_code: None,
+                    checkpoints: Vec::new(),
+                    archived_files: Vec::new(),
+                };
+                let archive_hint = match archive_run_logs(
+                    &self.config.paths,
+                    &cfg.work_dir,
+                    &mut summary,
+                    None,
+                    max_log_archives(),
+                ) {
+                    Ok(dir) => {
+                        info!(
+                            vm_id = %temp_id,
+                            archive = %dir.display(),
+                            files = ?summary.archived_files,
+                            "archived failed prewarm logs"
+                        );
+                        format!(" (logs archived at {})", dir.display())
+                    }
+                    Err(archive_err) => {
+                        warn!(
+                            vm_id = %temp_id,
+                            error = %archive_err,
+                            "failed to archive prewarm logs"
+                        );
+                        String::new()
+                    }
+                };
+
+                let console_tail = read_log_tail(&cfg.serial_log, 20)
+                    .or_else(|| read_log_tail(&cfg.work_dir.join("crosvm-stderr.log"), 20));
+                let enriched = match console_tail {
+                    Some(tail) => {
+                        anyhow::anyhow!("{err}{archive_hint}\n--- guest log tail ---\n{tail}")
+                    }
+                    None => anyhow::anyhow!("{err}{archive_hint}"),
+                };
+                Err(enriched)
+            }
+        };
+
         let _ = std::fs::remove_dir_all(&cfg.work_dir);
         drop(cid_lease);
         result
@@ -1132,6 +1193,21 @@ impl LeaseManager {
         let _ = std::fs::remove_dir_all(&lease.work_dir);
         info!(lease_id = %id, reason, "released and cleaned up emulator lease");
     }
+}
+
+fn read_log_tail(path: &std::path::Path, max_lines: usize) -> Option<String> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    let mut tail: Vec<&str> = contents
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .rev()
+        .take(max_lines)
+        .collect();
+    if tail.is_empty() {
+        return None;
+    }
+    tail.reverse();
+    Some(tail.join("\n"))
 }
 
 fn generate_lease_mac() -> String {
