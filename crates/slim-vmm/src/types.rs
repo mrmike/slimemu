@@ -15,6 +15,8 @@ pub enum VmmError {
     MissingBinary { binary: String, hint: String },
     #[error("KVM device /dev/kvm is not accessible: {0}")]
     KvmUnavailable(String),
+    #[error("virtio-vsock device /dev/vhost-vsock is not accessible: {0}")]
+    VsockUnavailable(String),
     #[error("VM '{id}' is not running or unknown")]
     UnknownVm { id: String },
     #[error("failed to start VM '{id}': {message}")]

@@ -39,6 +39,7 @@ struct DoctorReport {
     arch: String,
     default_backend: String,
     kvm_available: bool,
+    vhost_vsock_available: bool,
     crosvm_path: Option<String>,
     vz_helper_path: Option<String>,
     gvproxy_path: Option<String>,
@@ -571,6 +572,13 @@ pub fn run_doctor(as_json: bool) -> Result<()> {
             .open("/dev/kvm")
             .is_ok();
 
+    let vhost_vsock_available = Path::new("/dev/vhost-vsock").exists()
+        && std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/vhost-vsock")
+            .is_ok();
+
     let vz_helper_path = VzBackend::with_defaults()
         .resolve_helper_bin()
         .ok()
@@ -584,6 +592,7 @@ pub fn run_doctor(as_json: bool) -> Result<()> {
             .map(|b| b.to_string())
             .unwrap_or_else(|_| "unsupported".to_string()),
         kvm_available,
+        vhost_vsock_available,
         crosvm_path: resolve_crosvm_bin().map(|p| p.display().to_string()),
         vz_helper_path,
         gvproxy_path: find_in_path("gvproxy").map(|p| p.display().to_string()),
@@ -605,6 +614,10 @@ pub fn run_doctor(as_json: bool) -> Result<()> {
     println!("  OS / Arch:         {} / {}", report.os, report.arch);
     println!("  Default Backend:   {}", report.default_backend);
     println!("  /dev/kvm (r/w):    {}", yes_no(report.kvm_available));
+    println!(
+        "  /dev/vhost-vsock:  {}",
+        yes_no(report.vhost_vsock_available)
+    );
     println!(
         "  crosvm:            {}",
         report.crosvm_path.as_deref().unwrap_or("not found")

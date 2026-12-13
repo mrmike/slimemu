@@ -24,6 +24,8 @@ fn cli_doctor_json_succeeds() {
     );
     let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(parsed.get("os").is_some());
+    assert!(parsed.get("kvm_available").is_some());
+    assert!(parsed.get("vhost_vsock_available").is_some());
     assert!(parsed.get("cow").is_some());
 }
 
