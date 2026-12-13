@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 use tokio::time::{sleep, Instant};
 use tracing::{debug, info, warn};
 
-use crate::types::{build_kernel_cmdline, VmConfig, VmHandle, VmmError};
+use crate::types::{build_kernel_cmdline, default_boot_devices, VmConfig, VmHandle, VmmError};
 use crate::{BoxedAsyncStream, VmmBackend};
 
 /// Userspace rootless networking helper for Linux `crosvm` (Section 4.2 & Technical Risk #4).
@@ -277,11 +277,15 @@ impl CrosvmBackend {
 
     async fn launch(
         &self,
-        cfg: VmConfig,
+        mut cfg: VmConfig,
         restore_snap: Option<&Path>,
     ) -> Result<VmHandle, VmmError> {
         self.verify_host_prerequisites()?;
         tokio::fs::create_dir_all(&cfg.work_dir).await?;
+
+        if let Some(patched_initramfs) = prepare_crosvm_initramfs(&cfg)? {
+            cfg.initramfs = Some(patched_initramfs);
+        }
 
         let control_socket = cfg.work_dir.join("crosvm.sock");
         let _ = std::fs::remove_file(&control_socket);
@@ -595,6 +599,111 @@ fn verify_vhost_vsock_at(vsock_path: &Path) -> Result<(), VmmError> {
     Ok(())
 }
 
+const BOOTCONFIG_MAGIC: &[u8; 12] = b"#BOOTCONFIG\n";
+const BOOTCONFIG_TRAILER_LEN: usize = 20;
+
+/// Patch `androidboot.boot_devices` in a trailing Linux `#BOOTCONFIG\n` block if present.
+///
+/// Android `init` prioritizes `/proc/bootconfig` over `/proc/cmdline`, so an image built with
+/// `androidboot.boot_devices = 40000000.pci` (macOS VZ) would otherwise override the `crosvm`
+/// PCI slot list passed on the kernel command line.
+fn prepare_crosvm_initramfs(cfg: &VmConfig) -> Result<Option<PathBuf>, VmmError> {
+    let Some(initramfs_path) = &cfg.initramfs else {
+        return Ok(None);
+    };
+    let raw = std::fs::read(initramfs_path)?;
+    let target_boot_devices = cfg
+        .extra_cmdline
+        .iter()
+        .find_map(|arg| arg.strip_prefix("androidboot.boot_devices="))
+        .map(str::to_string)
+        .unwrap_or_else(|| default_boot_devices(cfg.arch));
+
+    let Some(patched) = patch_initramfs_bootconfig_bytes(&raw, &target_boot_devices) else {
+        return Ok(None);
+    };
+
+    let out_path = cfg.work_dir.join("initramfs.img");
+    std::fs::write(&out_path, patched)?;
+    debug!(
+        vm_id = %cfg.id,
+        src = %initramfs_path.display(),
+        dst = %out_path.display(),
+        boot_devices = %target_boot_devices,
+        "patched initramfs bootconfig androidboot.boot_devices for crosvm"
+    );
+    Ok(Some(out_path))
+}
+
+fn patch_initramfs_bootconfig_bytes(raw: &[u8], target_boot_devices: &str) -> Option<Vec<u8>> {
+    if raw.len() < BOOTCONFIG_TRAILER_LEN || !raw.ends_with(BOOTCONFIG_MAGIC) {
+        return None;
+    }
+
+    let trailer_start = raw.len() - BOOTCONFIG_TRAILER_LEN;
+    let bc_size =
+        u32::from_le_bytes(raw[trailer_start..trailer_start + 4].try_into().ok()?) as usize;
+    if bc_size == 0 || bc_size > trailer_start {
+        return None;
+    }
+
+    let bc_start = trailer_start - bc_size;
+    let bc_raw = &raw[bc_start..trailer_start];
+    let bc_trimmed = bc_raw
+        .iter()
+        .rposition(|&b| b != 0)
+        .map(|i| &bc_raw[..=i])
+        .unwrap_or(&[]);
+    let bc_text = std::str::from_utf8(bc_trimmed).ok()?;
+
+    let desired_line = format!("androidboot.boot_devices = \"{target_boot_devices}\"");
+    let mut found = false;
+    let mut changed = false;
+    let mut new_lines: Vec<String> = Vec::new();
+    for line in bc_text.lines() {
+        if let Some((key, _)) = line.split_once('=') {
+            if key.trim() == "androidboot.boot_devices" {
+                found = true;
+                if line.trim() != desired_line {
+                    changed = true;
+                }
+                new_lines.push(desired_line.clone());
+                continue;
+            }
+        }
+        new_lines.push(line.to_string());
+    }
+
+    if !found || !changed {
+        return None;
+    }
+
+    let mut new_bc_text = new_lines.join("\n");
+    new_bc_text.push('\n');
+    let mut bc_bytes = new_bc_text.into_bytes();
+    let bc_rem = bc_bytes.len() % 4;
+    if bc_rem != 0 {
+        bc_bytes.resize(bc_bytes.len() + (4 - bc_rem), 0);
+    }
+
+    let ramdisks = &raw[..bc_start];
+    let mut out = Vec::with_capacity(ramdisks.len() + 4 + bc_bytes.len() + BOOTCONFIG_TRAILER_LEN);
+    out.extend_from_slice(ramdisks);
+    let ram_rem = out.len() % 4;
+    if ram_rem != 0 {
+        out.resize(out.len() + (4 - ram_rem), 0);
+    }
+
+    let csum = bc_bytes
+        .iter()
+        .fold(0u32, |acc, &b| acc.wrapping_add(b as u32));
+    out.extend_from_slice(&bc_bytes);
+    out.extend_from_slice(&(bc_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&csum.to_le_bytes());
+    out.extend_from_slice(BOOTCONFIG_MAGIC);
+    Some(out)
+}
+
 fn binary_exists(bin: &Path) -> bool {
     if bin.is_absolute() || bin.components().count() > 1 {
         bin.is_file()
@@ -733,5 +842,61 @@ mod tests {
         let missing = dir.path().join("kvm-missing");
         let err = verify_kvm_at(&missing).expect_err("missing kvm should fail");
         assert!(matches!(err, VmmError::KvmUnavailable(_)));
+    }
+
+    #[test]
+    fn patch_initramfs_bootconfig_replaces_boot_devices_and_updates_checksum() {
+        let ramdisk = b"fake-lz4-ramdisk-payload";
+        let bc = "androidboot.hardware = cutf_cvm\nandroidboot.boot_devices = 40000000.pci\nandroidboot.selinux = permissive\n";
+        let mut bc_bytes = bc.as_bytes().to_vec();
+        while !bc_bytes.len().is_multiple_of(4) {
+            bc_bytes.push(0);
+        }
+        let csum = bc_bytes
+            .iter()
+            .fold(0u32, |acc, &b| acc.wrapping_add(b as u32));
+
+        let mut img = ramdisk.to_vec();
+        img.extend_from_slice(&bc_bytes);
+        img.extend_from_slice(&(bc_bytes.len() as u32).to_le_bytes());
+        img.extend_from_slice(&csum.to_le_bytes());
+        img.extend_from_slice(BOOTCONFIG_MAGIC);
+
+        let target = default_boot_devices(Arch::X86_64);
+        let patched = patch_initramfs_bootconfig_bytes(&img, &target)
+            .expect("should patch mismatched boot_devices");
+
+        assert!(patched.starts_with(ramdisk));
+        assert!(patched.ends_with(BOOTCONFIG_MAGIC));
+
+        let trailer_start = patched.len() - BOOTCONFIG_TRAILER_LEN;
+        let new_size = u32::from_le_bytes(
+            patched[trailer_start..trailer_start + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let new_csum = u32::from_le_bytes(
+            patched[trailer_start + 4..trailer_start + 8]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(new_size % 4, 0);
+        let new_bc_raw = &patched[trailer_start - new_size..trailer_start];
+        let computed_csum = new_bc_raw
+            .iter()
+            .fold(0u32, |acc, &b| acc.wrapping_add(b as u32));
+        assert_eq!(new_csum, computed_csum);
+
+        let new_bc_text = std::str::from_utf8(new_bc_raw)
+            .unwrap()
+            .trim_end_matches('\0');
+        assert!(new_bc_text.contains("androidboot.hardware = cutf_cvm"));
+        assert!(new_bc_text.contains(&format!("androidboot.boot_devices = \"{target}\"")));
+        assert!(!new_bc_text.contains("40000000.pci"));
+
+        // Re-running on already-patched bytes is a no-op.
+        assert!(patch_initramfs_bootconfig_bytes(&patched, &target).is_none());
+        // Plain initramfs without #BOOTCONFIG\n is untouched.
+        assert!(patch_initramfs_bootconfig_bytes(ramdisk, &target).is_none());
     }
 }
