@@ -189,24 +189,8 @@ impl CrosvmBackend {
 
         #[cfg(target_os = "linux")]
         {
-            let kvm_path = Path::new("/dev/kvm");
-            if !kvm_path.exists() {
-                return Err(VmmError::KvmUnavailable(
-                    "/dev/kvm does not exist (enable KVM virtualization in BIOS/runner)"
-                        .to_string(),
-                ));
-            }
-            if std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(kvm_path)
-                .is_err()
-            {
-                return Err(VmmError::KvmUnavailable(
-                    "current user lacks read/write access to /dev/kvm (add user to 'kvm' group)"
-                        .to_string(),
-                ));
-            }
+            verify_kvm_at(Path::new("/dev/kvm"))?;
+            verify_vhost_vsock_at(Path::new("/dev/vhost-vsock"))?;
 
             if !binary_exists(&self.config.crosvm_bin) {
                 return Err(VmmError::MissingBinary {
@@ -565,6 +549,52 @@ pub fn find_in_path(binary: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn verify_kvm_at(kvm_path: &Path) -> Result<(), VmmError> {
+    if !kvm_path.exists() {
+        return Err(VmmError::KvmUnavailable(format!(
+            "{} does not exist (enable KVM virtualization in BIOS/runner)",
+            kvm_path.display()
+        )));
+    }
+    if std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(kvm_path)
+        .is_err()
+    {
+        return Err(VmmError::KvmUnavailable(format!(
+            "current user lacks read/write access to {} (add user to 'kvm' group)",
+            kvm_path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn verify_vhost_vsock_at(vsock_path: &Path) -> Result<(), VmmError> {
+    if !vsock_path.exists() {
+        return Err(VmmError::VsockUnavailable(format!(
+            "{} does not exist (load the kernel module with 'sudo modprobe vhost_vsock')",
+            vsock_path.display()
+        )));
+    }
+    if std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(vsock_path)
+        .is_err()
+    {
+        return Err(VmmError::VsockUnavailable(format!(
+            "current user lacks read/write access to {} \
+             (add a udev rule such as 'KERNEL==\"vhost-vsock\", GROUP=\"kvm\", MODE=\"0660\"' \
+             or run 'sudo chmod 0666 /dev/vhost-vsock' on ephemeral CI runners)",
+            vsock_path.display()
+        )));
+    }
+    Ok(())
+}
+
 fn binary_exists(bin: &Path) -> bool {
     if bin.is_absolute() || bin.components().count() > 1 {
         bin.is_file()
@@ -653,5 +683,55 @@ mod tests {
         assert!(args_nat.contains(&"net,socket=/run/vm-1/vhost-net.sock".to_string()));
         assert!(args_nat.contains(&"--restore".to_string()));
         assert!(args_nat.contains(&"/cache/snap/vm.snap".to_string()));
+    }
+
+    #[test]
+    fn verify_vhost_vsock_reports_missing_and_permission_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("vhost-vsock-missing");
+        let err = verify_vhost_vsock_at(&missing).expect_err("missing device should fail");
+        match err {
+            VmmError::VsockUnavailable(msg) => {
+                assert!(
+                    msg.contains("modprobe vhost_vsock"),
+                    "unexpected msg: {msg}"
+                );
+            }
+            other => panic!("expected VsockUnavailable, got {other:?}"),
+        }
+
+        let dev = dir.path().join("vhost-vsock");
+        std::fs::write(&dev, b"").expect("create fake device file");
+        verify_vhost_vsock_at(&dev).expect("readable/writable device should pass");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Root (uid 0) bypasses 0o000 DAC permissions, so only assert EACCES when non-root.
+            let is_root = unsafe { libc::geteuid() == 0 };
+            if !is_root {
+                std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o000))
+                    .expect("chmod 000");
+                let err = verify_vhost_vsock_at(&dev).expect_err("unreadable device should fail");
+                match err {
+                    VmmError::VsockUnavailable(msg) => {
+                        assert!(
+                            msg.contains("chmod 0666 /dev/vhost-vsock"),
+                            "unexpected msg: {msg}"
+                        );
+                    }
+                    other => panic!("expected VsockUnavailable, got {other:?}"),
+                }
+                let _ = std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+
+    #[test]
+    fn verify_kvm_reports_missing_device() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("kvm-missing");
+        let err = verify_kvm_at(&missing).expect_err("missing kvm should fail");
+        assert!(matches!(err, VmmError::KvmUnavailable(_)));
     }
 }

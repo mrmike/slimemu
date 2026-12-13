@@ -12,7 +12,7 @@ SlimEmu runs stripped **AOSP VirtIO** Android VMs natively on **macOS 14+ Apple 
 | Platform | Requirements |
 |---|---|
 | **macOS** | Apple Silicon (`arm64`), macOS 14+, `adb` (Android SDK Platform-Tools) |
-| **Linux** | `x86_64` or `arm64` with `/dev/kvm`, `crosvm`, `adb` (no root required in `--offline` mode) |
+| **Linux** | `x86_64` or `arm64` with `/dev/kvm` and `/dev/vhost-vsock` (r/w), `crosvm`, `adb` (no root required in `--offline` mode) |
 
 ## 1. Install `slim-emu`
 

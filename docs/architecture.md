@@ -142,7 +142,7 @@ pub trait VmmBackend: Send + Sync {
 - **macOS Gotcha to Handle Explicitly**: `VZVirtioSocketDevice` open connections are severed across save/restore. `slim-emu-vz` drops host sockets before pause and re-establishes fresh vsock connections to `:5555` and `:7000` immediately upon resume; `slim-agentd` inside the guest accepts fresh connections cleanly.
 
 ### 4.2 Linux Driver (`crosvm` — Direct Rust Orchestration)
-- Spawns `crosvm run` with KVM (`/dev/kvm`), direct Linux kernel + initramfs boot, `--mem`, `--cpus`, `--block` (RO `super.img`, RW `userdata.img`, `metadata.img`), `--vsock cid=<unique_cid>`, and `--gpu backend=2d` (or headless virtio-gpu).
+- Spawns `crosvm run` with KVM (`/dev/kvm`) and kernel vhost-vsock (`/dev/vhost-vsock`), direct Linux kernel + initramfs boot, `--mem`, `--cpus`, `--block` (RO `super.img`, RW `userdata.img`, `metadata.img`), `--vsock cid=<unique_cid>`, and `--gpu backend=2d` (or headless virtio-gpu).
 - **Rootless Networking**:
   - Avoids TAP / `CAP_NET_ADMIN` by using userspace networking (`vhost-user-net` backed by `gvproxy` or `slirp`/`pasta`), exposing host loopback at `10.0.2.2` and supporting dynamic `host↔guest` port forwards.
   - Passing `--offline` omits the network device entirely for hermetic CI runs.
@@ -316,4 +316,4 @@ slim-emu/
 1. **macOS `VZVirtualMachine` Snapshot & Vsock Reconnect Quirks**: `VZVirtioSocketDevice` connections break on save/restore, and snapshot files are tied to exact macOS version + VM config. *Mitigation*: Always generate golden snapshots locally per host, hash host OS + config into the snapshot key, disconnect/reconnect vsock cleanly around save/restore, and maintain automatic cold-boot fallback.
 2. **SwiftShader Memory & CPU Under 512–768 MB RAM**: Heavy Compose screens + WebView can spike memory under software Vulkan/GLES. *Mitigation*: Default to `720×1280 @ 320dpi`, add 256 MB `zram`, keep RAM configurable per lease (`--ram 768` default, `--ram 1024` for heavy apps), and benchmark real-world apps (e.g., Compose + WebView) in Phase 2 CI gates.
 3. **AOSP 16 Stripping Breakages**: Removing certain system packages/HALs can silently stall `SystemServer` or crash `PermissionController`/WebView. *Mitigation*: Start from minimal Cuttlefish VirtIO base and strip incrementally with an automated smoke-test suite (boot + Compose UI + WebView + runtime permission prompt + Espresso test) gating every removal.
-4. **Rootless Linux `crosvm` Networking**: Standard `crosvm` TAP networking needs `CAP_NET_ADMIN`. *Mitigation*: Use `vhost-user-net` with userspace `gvproxy`/`slirp` so Linux CI runners work completely rootless (only `/dev/kvm` access required).
+4. **Rootless Linux `crosvm` Networking**: Standard `crosvm` TAP networking needs `CAP_NET_ADMIN`. *Mitigation*: Use `vhost-user-net` with userspace `gvproxy`/`slirp` so Linux CI runners work completely rootless (only `/dev/kvm` and `/dev/vhost-vsock` access required).
