@@ -45,7 +45,18 @@ SlimEmu runs stripped **AOSP VirtIO** Android VMs natively on **macOS 14+ Apple 
 slim-emu doctor
 ```
 
-`slim-emu doctor` checks hypervisor readiness, fast copy-on-write disk support, and `adb`.
+`slim-emu doctor` checks hypervisor readiness (`/dev/kvm` and `/dev/vhost-vsock` on Linux, `slim-emu-vz` on macOS), fast copy-on-write disk support, and `adb`.
+
+<Aside type="note" title="Linux /dev/kvm and /dev/vhost-vsock permissions">
+  On Linux hosts and CI runners, `crosvm` needs read/write access to both `/dev/kvm` and `/dev/vhost-vsock` (used for ADB `:5555` and agent `:7000` vsock bridges). If `slim-emu doctor` reports `no` for either device:
+
+  ```bash
+  sudo modprobe vhost_vsock
+  echo 'KERNEL=="kvm", GROUP="kvm", MODE="0660", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+  echo 'KERNEL=="vhost-vsock", GROUP="kvm", MODE="0660", OPTIONS+="static_node=vhost-vsock"' | sudo tee /etc/udev/rules.d/99-vhost-vsock.rules
+  sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm --name-match=vhost-vsock
+  ```
+</Aside>
 
 ## 3. Pull an Image & Prewarm a Golden Snapshot
 

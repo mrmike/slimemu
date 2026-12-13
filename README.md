@@ -3,6 +3,7 @@
 Lightweight, headless Android emulator with ~2–3s snapshot boot, parallel leases, and a native 19-tool MCP server for AI agents and CI.
 
 - **Website & Docs**: [slimemu.dev](https://slimemu.dev)
+- **GitHub Action**: [mrmike/slimemu-action](https://github.com/mrmike/slimemu-action)
 - **Architecture Blueprint**: [docs/architecture.md](docs/architecture.md)
 - **License**: [Apache-2.0](LICENSE) (see [NOTICE](NOTICE) for AOSP and Linux kernel notices)
 
@@ -57,6 +58,13 @@ Builds and signs `slim-emu-vz` with the `com.apple.security.virtualization` enti
 slim-emu doctor
 ```
 
+On **Linux**, `slim-emu` (`crosvm`) requires read/write access to both `/dev/kvm` and `/dev/vhost-vsock` (no root or `CAP_NET_ADMIN` required in `--offline` mode):
+
+```bash
+sudo modprobe vhost_vsock
+sudo chmod 0666 /dev/kvm /dev/vhost-vsock   # or configure udev rules for the kvm group
+```
+
 ### 2. Pull or inspect an image bundle
 
 ```bash
@@ -70,6 +78,31 @@ slim-emu image ls
 slim-emu run --ephemeral --offline --image android-36 \
   --exec "./gradlew connectedDebugAndroidTest"
 ```
+
+#### GitHub Actions ([`mrmike/slimemu-action`](https://github.com/mrmike/slimemu-action))
+
+Use the official GitHub Action for automatic KVM/`vhost-vsock` setup, two-tier image & golden snapshot caching, and parallel test sharding on a single runner:
+
+```yaml
+jobs:
+  android-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mrmike/slimemu-action@v1
+        with:
+          image: android-36
+          instances: 2
+          shard-mode: parallel
+          ram: 1024
+          script: |
+            ./gradlew connectedDebugAndroidTest --no-daemon \
+              -Pandroid.testInstrumentationRunnerArguments.numShards=$SLIM_EMU_SHARD_TOTAL \
+              -Pandroid.testInstrumentationRunnerArguments.shardIndex=$SLIM_EMU_SHARD_INDEX
+```
+
+Sub-actions [`mrmike/slimemu-action/start@v1`](https://github.com/mrmike/slimemu-action#mrmikeslimemu-actionstartv1-multi-step-workflow--automatic-post-cleanup) (multi-step workflow with automatic `post:` cleanup) and [`mrmike/slimemu-action/setup@v1`](https://github.com/mrmike/slimemu-action#mrmikeslimemu-actionsetupv1-install--cache-only) (install & cache only) are also available. See the [slimemu-action repository](https://github.com/mrmike/slimemu-action) for all inputs and options.
 
 ### 4. Multi-session AI Agent & MCP mode (`slim-emud`)
 

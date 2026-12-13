@@ -1,5 +1,5 @@
 # GitLab CI template for running Android instrumentation tests with Slim Android Emulator
-# Requires a Linux runner with `/dev/kvm` exposed (no CAP_NET_ADMIN / root needed).
+# Requires a Linux runner with `/dev/kvm` and `/dev/vhost-vsock` exposed (no CAP_NET_ADMIN / root needed).
 
 android_instrumentation_test:
   stage: test

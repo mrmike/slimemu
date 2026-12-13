@@ -11,10 +11,84 @@ SlimEmu is built for fast, deterministic CI pipelines. In `--ephemeral --offline
 - **Instant CoW disk isolation** guarantees every job starts from a clean `userdata.img` and `metadata.img`.
 - **Automatic teardown & log archiving** ensures VMs never leak and `console.log` / `logcat.log` are preserved on failure.
 
-## Pipeline Templates
+## Official GitHub Action ([`mrmike/slimemu-action`](https://github.com/mrmike/slimemu-action))
+
+For GitHub Actions, the recommended way to run SlimEmu is the official **[`mrmike/slimemu-action`](https://github.com/mrmike/slimemu-action)** action. It handles Linux `/dev/kvm` + `/dev/vhost-vsock` setup, installs `slim-emu` and bundled `crosvm`, caches both the image bundle and golden snapshot in GitHub Actions cache (~2–3s restore on warm runs), and supports parallel test sharding on a single runner.
 
 <Tabs>
-  <TabItem label="GitHub Actions">
+  <TabItem label="Single Emulator">
+    ```yaml
+    name: Android Instrumentation Tests
+
+    on:
+      pull_request:
+      push:
+        branches: [main]
+
+    jobs:
+      android-test:
+        runs-on: ubuntu-24.04
+        steps:
+          - uses: actions/checkout@v4
+
+          - uses: mrmike/slimemu-action@v1
+            with:
+              image: android-36
+              ram: 1024
+              script: ./gradlew connectedDebugAndroidTest --no-daemon
+    ```
+  </TabItem>
+  <TabItem label="Parallel Sharding">
+    ```yaml
+    - uses: mrmike/slimemu-action@v1
+      with:
+        image: android-36
+        instances: 4
+        shard-mode: parallel
+        ram: 1024
+        script: |
+          ./gradlew connectedDebugAndroidTest --no-daemon \
+            -Pandroid.testInstrumentationRunnerArguments.numShards=$SLIM_EMU_SHARD_TOTAL \
+            -Pandroid.testInstrumentationRunnerArguments.shardIndex=$SLIM_EMU_SHARD_INDEX
+    ```
+
+    For multi-device runners like **Marathon**, **Flank**, **Composer**, or **Fork**, set `shard-mode: shared` so all `instances` are exposed to a single `script` invocation.
+  </TabItem>
+  <TabItem label="Multi-Step (start)">
+    Use `mrmike/slimemu-action/start@v1` to keep emulators running across multiple steps with automatic teardown and log upload in `post:`:
+
+    ```yaml
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mrmike/slimemu-action/start@v1
+        with:
+          image: android-36
+          ram: 1024
+
+      - run: ./gradlew assembleDebug assembleDebugAndroidTest
+      - run: adb install -r app/build/outputs/apk/debug/app-debug.apk
+      - run: ./gradlew connectedDebugAndroidTest --no-daemon
+    ```
+  </TabItem>
+  <TabItem label="Install & Cache Only (setup)">
+    Use `mrmike/slimemu-action/setup@v1` for scheduled cache-warming jobs or custom CLI/MCP workflows:
+
+    ```yaml
+    - uses: mrmike/slimemu-action/setup@v1
+      with:
+        image: android-36
+        prewarm: true
+    ```
+  </TabItem>
+</Tabs>
+
+See the [`mrmike/slimemu-action` repository](https://github.com/mrmike/slimemu-action) for the full input/output reference.
+
+## Manual CLI Pipeline Templates
+
+<Tabs>
+  <TabItem label="GitHub Actions (Manual CLI)">
     ```yaml
     name: Android Instrumentation Tests (SlimEmu)
 
@@ -30,10 +104,14 @@ SlimEmu is built for fast, deterministic CI pipelines. In `--ephemeral --offline
         steps:
           - uses: actions/checkout@v4
 
-          - name: Enable KVM group access
+          - name: Enable KVM and vhost-vsock access
             run: |
+              sudo modprobe vhost_vsock || true
               echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-              sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+              echo 'KERNEL=="vhost-vsock", GROUP="kvm", MODE="0666", OPTIONS+="static_node=vhost-vsock"' | sudo tee /etc/udev/rules.d/99-vhost-vsock4all.rules
+              sudo udevadm control --reload-rules
+              sudo udevadm trigger --name-match=kvm --name-match=vhost-vsock
+              sudo chmod 0666 /dev/kvm /dev/vhost-vsock
 
           - name: Install SlimEmu
             run: curl -fsSL https://slimemu.dev/install.sh | sh
@@ -87,7 +165,7 @@ export SLIM_EMU_REGISTRY="https://artifacts.internal.example/slimemu"
 
 ## Inspecting Archived CI Logs
 
-Every run archives `console.log`, `logcat.log`, `vz-stderr.log` (macOS), and `run.json`. Upload the archive directory on failure:
+Every run archives `console.log`, `logcat.log`, `crosvm-stderr.log` (Linux) / `vz-stderr.log` (macOS), and `run.json`. Upload the archive directory on failure:
 
 ```bash
 slim-emu logs ls
