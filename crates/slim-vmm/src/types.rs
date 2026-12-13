@@ -161,6 +161,25 @@ pub struct VmHandle {
     pub work_dir: PathBuf,
 }
 
+/// Default `androidboot.boot_devices` value for the given guest architecture.
+///
+/// - ARM64: Apple Virtualization.framework (`40000000.pci`) and Linux ARM64 crosvm (`10000.pci`)
+///   expose VirtIO-PCI under `/sys/devices/platform/<addr>.pci/...`, matched by platform name.
+/// - x86_64: Linux crosvm exposes VirtIO-PCI directly under `/sys/devices/pci0000:00/0000:00:XX.0/...`
+///   without a `/platform/` segment, so AOSP first-stage `init` requires the explicit PCI slot
+///   path (`pci0000:00/0000:00:XX.0`) to create `/dev/block/by-name/*` symlinks.
+pub fn default_boot_devices(arch: Arch) -> String {
+    match arch {
+        Arch::X86_64 => {
+            let slots: Vec<String> = (1..=10)
+                .map(|slot| format!("pci0000:00/0000:00:{slot:02x}.0"))
+                .collect();
+            format!("{},pci0000:00,virtio-pci", slots.join(","))
+        }
+        Arch::Arm64 => "40000000.pci,pci0000:00,10000.pci,virtio-pci".to_string(),
+    }
+}
+
 /// Build the shared VirtIO Android kernel command line (Section 3.1 & 3.3).
 pub fn build_kernel_cmdline(cfg: &VmConfig) -> String {
     let mut parts: Vec<String> = vec![
@@ -174,33 +193,15 @@ pub fn build_kernel_cmdline(cfg: &VmConfig) -> String {
     ];
 
     // Allow images/users to override `androidboot.boot_devices` (e.g. via manifest or bootconfig).
-    // - ARM64: Apple Virtualization.framework (`40000000.pci`) and Linux ARM64 crosvm (`10000.pci`)
-    //   expose VirtIO-PCI under `/sys/devices/platform/<addr>.pci/...`, matched by platform name.
-    // - x86_64: Linux crosvm exposes VirtIO-PCI directly under `/sys/devices/pci0000:00/0000:00:XX.0/...`
-    //   without a `/platform/` segment, so AOSP first-stage `init` requires the explicit PCI slot
-    //   path (`pci0000:00/0000:00:XX.0`) to create `/dev/block/by-name/*` symlinks.
     let has_boot_devices_override = cfg
         .extra_cmdline
         .iter()
         .any(|arg| arg.starts_with("androidboot.boot_devices="));
     if !has_boot_devices_override {
-        match cfg.arch {
-            Arch::X86_64 => {
-                let slots: Vec<String> = (1..=10)
-                    .map(|slot| format!("pci0000:00/0000:00:{slot:02x}.0"))
-                    .collect();
-                parts.push(format!(
-                    "androidboot.boot_devices={},pci0000:00,virtio-pci",
-                    slots.join(",")
-                ));
-            }
-            Arch::Arm64 => {
-                parts.push(
-                    "androidboot.boot_devices=40000000.pci,pci0000:00,10000.pci,virtio-pci"
-                        .to_string(),
-                );
-            }
-        }
+        parts.push(format!(
+            "androidboot.boot_devices={}",
+            default_boot_devices(cfg.arch)
+        ));
     }
 
     if matches!(cfg.network, NetworkMode::Offline) {
