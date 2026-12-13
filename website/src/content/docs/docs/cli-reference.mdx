@@ -44,7 +44,7 @@ Accepted by every subcommand:
 
 ### `slim-emu doctor`
 
-Inspects host virtualization, copy-on-write disk support, and `adb` availability.
+Inspects host virtualization (`/dev/kvm` and `/dev/vhost-vsock` r/w access on Linux, `slim-emu-vz` on macOS), copy-on-write disk support, and `adb` availability.
 
 ```bash
 slim-emu doctor

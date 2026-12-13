@@ -30,10 +30,14 @@ SlimEmu is built for fast, deterministic CI pipelines. In `--ephemeral --offline
         steps:
           - uses: actions/checkout@v4
 
-          - name: Enable KVM group access
+          - name: Enable KVM and vhost-vsock access
             run: |
+              sudo modprobe vhost_vsock || true
               echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-              sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+              echo 'KERNEL=="vhost-vsock", GROUP="kvm", MODE="0666", OPTIONS+="static_node=vhost-vsock"' | sudo tee /etc/udev/rules.d/99-vhost-vsock4all.rules
+              sudo udevadm control --reload-rules
+              sudo udevadm trigger --name-match=kvm --name-match=vhost-vsock
+              sudo chmod 0666 /dev/kvm /dev/vhost-vsock
 
           - name: Install SlimEmu
             run: curl -fsSL https://slimemu.dev/install.sh | sh
@@ -87,7 +91,7 @@ export SLIM_EMU_REGISTRY="https://artifacts.internal.example/slimemu"
 
 ## Inspecting Archived CI Logs
 
-Every run archives `console.log`, `logcat.log`, `vz-stderr.log` (macOS), and `run.json`. Upload the archive directory on failure:
+Every run archives `console.log`, `logcat.log`, `crosvm-stderr.log` (Linux) / `vz-stderr.log` (macOS), and `run.json`. Upload the archive directory on failure:
 
 ```bash
 slim-emu logs ls

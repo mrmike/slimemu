@@ -57,6 +57,13 @@ Builds and signs `slim-emu-vz` with the `com.apple.security.virtualization` enti
 slim-emu doctor
 ```
 
+On **Linux**, `slim-emu` (`crosvm`) requires read/write access to both `/dev/kvm` and `/dev/vhost-vsock` (no root or `CAP_NET_ADMIN` required in `--offline` mode):
+
+```bash
+sudo modprobe vhost_vsock
+sudo chmod 0666 /dev/kvm /dev/vhost-vsock   # or configure udev rules for the kvm group
+```
+
 ### 2. Pull or inspect an image bundle
 
 ```bash
